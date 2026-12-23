@@ -24,7 +24,7 @@ export interface BatchProcessorInput {
   selectedSheet: string;
   rowIndices: readonly number[];
   identifierColumn: string;
-  fileNamePattern: string;
+  fileNamePattern?: string;
   onProgress?: (completed: number, total: number) => void;
 }
 
@@ -50,7 +50,7 @@ export async function processBatch(input: BatchProcessorInput): Promise<BatchRes
   for (const [index, rowIndex] of rows.entries()) {
     const row = targetSheet.rows[rowIndex];
     const identifier = String(row[input.identifierColumn] ?? '').trim() || `linha_${rowIndex + 1}`;
-    const base = input.fileNamePattern.replace(/\{template\}/g, input.document.fileName.replace(/\.(docx|txt|rtf)$/i, '')).replace(/\{column\}/g, identifier).replace(/\{row\}/g, String(rowIndex + 1));
+    const base = (input.fileNamePattern?.trim() || '{column}_{template}').replace(/\{template\}/g, input.document.fileName.replace(/\.(docx|txt|rtf)$/i, '')).replace(/\{column\}/g, identifier).replace(/\{row\}/g, String(rowIndex + 1));
     const extension = input.document.fileFormat ?? 'docx';
     const fileName = uniqueName(base, usedNames, extension);
     const selectedRows = Object.fromEntries(input.sheets.map((sheet) => [sheet.name, Math.min(rowIndex, Math.max(0, sheet.rows.length - 1))]));

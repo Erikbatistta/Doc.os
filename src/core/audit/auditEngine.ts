@@ -31,14 +31,14 @@ export function createAuditReport(input: AuditInput): AuditReport {
       usedColumns.add(mapping.sourceColumn);
       if (blank) emptyDocumentFields.push({ tag: mapping.marker, sourceColumn: mapping.sourceColumn, reason: 'empty_cell', occurrences: mapping.occurrences });
       else filledFields.push({ tag: mapping.marker, sourceColumn: mapping.sourceColumn, value, occurrences: mapping.occurrences });
-      if (value.length > 0 && blank) warnings.push({ code: 'WHITESPACE_VALUE', severity: 'warning', message: `O campo ${mapping.marker} recebe apenas espaÃ§os em branco da coluna â€œ${mapping.sourceColumn}â€.` });
+      if (value.length > 0 && blank) warnings.push({ code: 'WHITESPACE_VALUE', severity: 'warning', message: `O campo ${mapping.marker} recebe apenas espaços em branco da coluna “${mapping.sourceColumn}”.` });
     }
     if (input.fillResult) {
       const listedFilled = input.fillResult.metadata.filledTags.includes(mapping.marker);
       const listedEmpty = input.fillResult.metadata.emptyTags.includes(mapping.marker);
       const expectedFilled = !!mapping.sourceColumn && !blank;
       if ((expectedFilled && !listedFilled) || (!expectedFilled && !listedEmpty)) {
-        errors.push({ code: 'FILL_AUDIT_DIVERGENCE', severity: 'error', message: `O resultado do motor nÃ£o corresponde ao vÃ­nculo auditado para ${mapping.marker}.` });
+        errors.push({ code: 'FILL_AUDIT_DIVERGENCE', severity: 'error', message: `O resultado do motor não corresponde ao vínculo auditado para ${mapping.marker}.` });
       }
     }
   }
@@ -48,7 +48,7 @@ export function createAuditReport(input: AuditInput): AuditReport {
     .filter((item) => item.value.length > 0) : [];
   for (const column of input.headers) {
     const value = valueOf(input.row[column]);
-    if (value.length > 0 && value.trim().length === 0) warnings.push({ code: 'WHITESPACE_SOURCE_VALUE', severity: 'warning', message: `A coluna â€œ${column}â€ contÃ©m apenas espaÃ§os em branco.` });
+    if (value.length > 0 && value.trim().length === 0) warnings.push({ code: 'WHITESPACE_SOURCE_VALUE', severity: 'warning', message: `A coluna “${column}” contém apenas espaços em branco.` });
   }
 
   const byTarget = new Map<string, Set<string | null>>();
@@ -58,13 +58,13 @@ export function createAuditReport(input: AuditInput): AuditReport {
     byTarget.set(mapping.targetField, columns);
   }
   for (const [target, columns] of byTarget) {
-    if (columns.size > 1) warnings.push({ code: 'DUPLICATE_TAG_BEHAVIOR', severity: 'warning', message: `O campo â€œ${target}â€ aparece com vÃ­nculos diferentes (${[...columns].map((column) => column ?? 'sem vÃ­nculo').join(', ')}).` });
+    if (columns.size > 1) warnings.push({ code: 'DUPLICATE_TAG_BEHAVIOR', severity: 'warning', message: `O campo “${target}” aparece com vínculos diferentes (${[...columns].map((column) => column ?? 'sem vínculo').join(', ')}).` });
   }
   if (input.savedMapping && hasMappingMismatch(input.savedMapping, input.headers, input.docTags, input.mappings)) {
-    warnings.push({ code: 'SAVED_MAPPING_DIVERGENCE', severity: 'warning', message: `O mapeamento salvo â€œ${input.savedMapping.name}â€ diverge da estrutura atual da planilha ou do documento.` });
+    warnings.push({ code: 'SAVED_MAPPING_DIVERGENCE', severity: 'warning', message: `O mapeamento salvo “${input.savedMapping.name}” diverge da estrutura atual da planilha ou do documento.` });
   }
   if (input.processingError) errors.push({ code: 'PROCESSING_ERROR', severity: 'error', message: input.processingError });
-  if (!input.fillResult && !input.processingError) errors.push({ code: 'MISSING_FILL_RESULT', severity: 'error', message: 'O processamento nÃ£o retornou um documento preenchido para auditar.' });
+  if (!input.fillResult && !input.processingError) errors.push({ code: 'MISSING_FILL_RESULT', severity: 'error', message: 'O processamento não retornou um documento preenchido para auditar.' });
   if (input.fillResult) {
     for (const field of input.docTags) {
       const mapped = input.mappings.find((mapping) => mapping.marker === field.marker);
@@ -102,7 +102,7 @@ export function createInterpretationAudit(input: {
         score: candidate.score,
       }));
       conflicts.push({ anchorId: mapping.anchor.id, label: mapping.anchor.label, values: conflictValues });
-      issues.push({ code: 'CONFLICTING_SOURCE_VALUES', severity: 'warning', message: `HÃ¡ valores divergentes para â€œ${mapping.anchor.label}â€ em colunas candidatas.` });
+      issues.push({ code: 'CONFLICTING_SOURCE_VALUES', severity: 'warning', message: `Há valores divergentes para “${mapping.anchor.label}” em colunas candidatas.` });
     }
     const anchor = mapping.anchor;
     const candidate = mapping.selected;
@@ -111,7 +111,7 @@ export function createInterpretationAudit(input: {
       ambiguous.push({ anchorId: anchor.id, label: anchor.label, candidates: mapping.candidates.filter((item) => item.score >= 40) });
       unlocated.push({ anchorId: anchor.id, label: anchor.label, reason: 'unconfirmed' });
       emptyDocumentFields.push({ tag: anchor.sourceText || `[${anchor.label}]`, sourceColumn: null, reason: 'unmapped', occurrences: 1 });
-      issues.push({ code: 'AMBIGUOUS_MATCH', severity: 'warning', message: `A Ã¢ncora â€œ${anchor.label}â€ tem mais de uma correspondÃªncia plausÃ­vel ou confianÃ§a insuficiente.` });
+      issues.push({ code: 'AMBIGUOUS_MATCH', severity: 'warning', message: `A âncora “${anchor.label}” tem mais de uma correspondência plausível ou confiança insuficiente.` });
       continue;
     }
     if (mapping.status === 'not_found' || (!candidate && !mapping.sourceColumns?.length)) {
@@ -144,12 +144,12 @@ export function createInterpretationAudit(input: {
       .map((column) => ({ sheetName: sheet.name, column: column.sourceHeader, value: String(row?.[column.header] ?? '') }));
   });
   if (input.processingError) errors.push({ code: 'PROCESSING_ERROR', severity: 'error', message: input.processingError });
-  if (!input.fillResult && !input.processingError) errors.push({ code: 'MISSING_FILL_RESULT', severity: 'error', message: 'O processamento nÃ£o retornou um DOCX preenchido para auditar.' });
+  if (!input.fillResult && !input.processingError) errors.push({ code: 'MISSING_FILL_RESULT', severity: 'error', message: 'O processamento não retornou um DOCX preenchido para auditar.' });
   return {
     valid: errors.length === 0,
     checkedAt: new Date().toISOString(),
     filledFields,
-    unusedSourceFields: unusedColumns.map((item) => ({ column: `${item.sheetName} Â· ${item.column}`, value: item.value })),
+    unusedSourceFields: unusedColumns.map((item) => ({ column: `${item.sheetName} · ${item.column}`, value: item.value })),
     emptyDocumentFields,
     warnings: issues,
     errors,
@@ -159,23 +159,23 @@ export function createInterpretationAudit(input: {
 
 export function formatAuditReportText(report: AuditReport): string {
   const lines = [
-    'DOC.OS â€” RELATÃ“RIO DE AUDITORIA',
+    'DOC.OS — RELATÓRIO DE AUDITORIA',
     `Conferido em: ${new Date(report.checkedAt).toLocaleString('pt-BR')}`,
     `Resultado: ${report.valid ? 'sem erros de processamento' : 'com erros de processamento'}`,
     '',
     `PREENCHIDOS (${report.filledFields.length})`,
-    ...report.filledFields.map((item) => `- ${item.tag} â† ${item.sourceColumn}: ${JSON.stringify(item.value)} (${item.occurrences} ocorrÃªncia(s))`),
+    ...report.filledFields.map((item) => `- ${item.tag} ← ${item.sourceColumn}: ${JSON.stringify(item.value)} (${item.occurrences} ocorrência(s))`),
     '',
-    `DADOS DA PLANILHA NÃƒO UTILIZADOS (${report.unusedSourceFields.length})`,
+    `DADOS DA PLANILHA NÃO UTILIZADOS (${report.unusedSourceFields.length})`,
     ...report.unusedSourceFields.map((item) => `- ${item.column}: ${JSON.stringify(item.value)}`),
     '',
     `CAMPOS DO DOCUMENTO VAZIOS (${report.emptyDocumentFields.length})`,
-    ...report.emptyDocumentFields.map((item) => `- ${item.tag}: ${item.reason}${item.sourceColumn ? ` (${item.sourceColumn})` : ''} (${item.occurrences} ocorrÃªncia(s))`),
+    ...report.emptyDocumentFields.map((item) => `- ${item.tag}: ${item.reason}${item.sourceColumn ? ` (${item.sourceColumn})` : ''} (${item.occurrences} ocorrência(s))`),
     '',
     `DADOS LOCALIZADOS (${report.interpretation?.foundData.length ?? 0})`,
-    ...(report.interpretation?.foundData.map((item) => `- ${item.label}: ${item.sheetName} / ${item.column} / linha ${item.rowIndex + 1} = ${JSON.stringify(item.value)}; confianÃ§a ${item.score}/100; ${item.evidences.join(' ')}`) ?? []),
+    ...(report.interpretation?.foundData.map((item) => `- ${item.label}: ${item.sheetName} / ${item.column} / linha ${item.rowIndex + 1} = ${JSON.stringify(item.value)}; confiança ${item.score}/100; ${item.evidences.join(' ')}`) ?? []),
     '',
-    `NÃƒO LOCALIZADOS (${report.interpretation?.unlocated.length ?? 0})`,
+    `NÃO LOCALIZADOS (${report.interpretation?.unlocated.length ?? 0})`,
     ...(report.interpretation?.unlocated.map((item) => `- ${item.label}: ${item.reason}`) ?? []),
     '',
     `AMBIGUIDADES (${report.interpretation?.ambiguous.length ?? 0})`,
@@ -190,7 +190,7 @@ export function formatAuditReportText(report: AuditReport): string {
     `ERROS (${report.errors.length})`,
     ...report.errors.map((item) => `- [${item.code}] ${item.message}`),
     '',
-    'Este relatÃ³rio contÃ©m valores reais da linha processada. Armazene e compartilhe com cuidado.',
+    'Este relatório contém valores reais da linha processada. Armazene e compartilhe com cuidado.',
   ];
   return lines.join('\n');
 }

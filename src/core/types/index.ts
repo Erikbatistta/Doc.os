@@ -33,13 +33,15 @@ export interface SpreadsheetSheet {
 
 export interface ParsedDocumentField { marker: string; name: string; syntax: '{{}}' | '[[]]'; occurrences: number }
 export interface ParsedDocument { fileName: string; text: string; fields: ParsedDocumentField[] }
-export type DocumentSection = 'contracting_party' | 'representative' | 'service_provider' | 'address_contacts' | 'bank_details' | 'event_details' | 'payment_terms' | 'signatures' | 'witnesses' | 'clauses' | 'general';
+export type DocumentSection = 'contracting_party' | 'representative' | 'service_provider' | 'address_contacts' | 'bank_details' | 'event_details' | 'payment_terms' | 'closing_date' | 'signatures' | 'witnesses' | 'clauses' | 'general';
 export type AnchorKind = 'bracket' | 'underscore' | 'dot_line' | 'date_blank' | 'empty_after_label' | 'legacy_curly' | 'legacy_square';
 export interface DocumentAnchor {
   id: string;
   label: string;
   sourceText: string;
   kind: AnchorKind;
+  precedingLabel?: string;
+  semanticKey?: string;
   section: DocumentSection;
   xmlPart: string;
   paragraphIndex: number;

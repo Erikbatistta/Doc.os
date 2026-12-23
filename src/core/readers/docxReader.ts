@@ -1,7 +1,7 @@
 import PizZip from 'pizzip';
 import { AnchorKind, DocumentAnchor, DocumentBlock, DocumentSection, ParsedDocumentField, ReaderError, StructuredDocument } from '../types';
 import { serviceContractProfile } from '../profiles/serviceContractProfile';
-import { normalizeSemanticText } from '../catalog/semanticDictionary';
+import { normalizeSemanticText, resolveSemanticConcept } from '../catalog/semanticDictionary';
 
 interface XmlRun { decodedStart: number; decodedEnd: number; xmlContentStart: number; xmlContentEnd: number; raw: string }
 const entityPattern = /&(amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);|[\s\S]/gi;
@@ -28,27 +28,50 @@ function readParagraph(paragraphXml: string): { text: string; runs: XmlRun[] } {
   return { text, runs };
 }
 
-function anchorsFor(text: string, xmlPart: string, paragraphIndex: number, section: DocumentSection): DocumentAnchor[] {
-  const protectedReason = section === 'witnesses' ? 'witness_block' : section === 'clauses' ? 'fixed_clause' : section === 'contracting_party' ? 'contracting_party' : undefined;
+function anchorsFor(text: string, xmlPart: string, paragraphIndex: number, section: DocumentSection, previousSection: DocumentSection): DocumentAnchor[] {
   const anchors: DocumentAnchor[] = [];
   const pattern = /\{\{\s*([^{}]+?)\s*\}\}|\[\[\s*([^\[\]]+?)\s*\]\]|\[(?!\[)([^\[\]]{1,100})\](?!\])|(?:\d{1,2}|_{2,})\s*\/\s*_{2,}\s*\/\s*_{2,}|_{2,}|\.{3,}/g;
   for (const match of text.matchAll(pattern)) {
     const start = match.index ?? 0;
     const sourceText = match[0];
+    if (/^_{10,}$/.test(sourceText)) continue;
     const kind: AnchorKind = match[1] !== undefined ? 'legacy_curly' : match[2] !== undefined ? 'legacy_square' : match[3] !== undefined ? 'bracket' : sourceText.includes('/') ? 'date_blank' : sourceText.startsWith('_') ? 'underscore' : 'dot_line';
     const explicitLabel = match[1] ?? match[2] ?? match[3];
     const label = (explicitLabel ?? inferNearbyLabel(text, start) ?? sourceText).trim();
-    anchors.push({ id: `${xmlPart}#p${paragraphIndex}#a${anchors.length}`, label, sourceText, kind, section, xmlPart, paragraphIndex, start, end: start + sourceText.length, insertion: false, protectedFixed: !!protectedReason, protectionReason: protectedReason });
+    const end = start + sourceText.length;
+    const precedingLabel = text.slice(Math.max(0, start - 60), start).trim();
+    const anchorSection = serviceContractProfile.classifyAnchorSection(text, start, end, section, previousSection);
+    const protectedReason = anchorSection === 'witnesses' ? 'witness_block' : anchorSection === 'clauses' ? 'fixed_clause' : anchorSection === 'contracting_party' ? 'contracting_party' : undefined;
+    const beforeParts = text.slice(Math.max(0, start - 60), start).split(/[|;\n]/u);
+    const beforeContext = beforeParts[beforeParts.length - 1] ?? '';
+    const afterContext = text.slice(end, Math.min(text.length, end + 60)).split(/[|;\n]/u)[0] ?? '';
+    const localContext = `${beforeContext} ${afterContext}`;
+    const semanticKey = contextualSemanticKey(label, localContext);
+    anchors.push({ id: `${xmlPart}#p${paragraphIndex}#a${anchors.length}`, label, precedingLabel, semanticKey, sourceText, kind, section: anchorSection, xmlPart, paragraphIndex, start, end, insertion: false, protectedFixed: !!protectedReason, protectionReason: protectedReason });
   }
   if (!anchors.length) {
     const emptyLabel = /\b(nome(?: completo)?|CPF|CNPJ|RG|CEP|telefone|celular|e-?mail|banco|ag[eê]ncia|conta|chave PIX|PIX|endereço|representante legal|contratado|prestador|local do evento|valor|data)\s*(?:n[ºo°.]?\s*)?[:\-]?\s*$/i.exec(text);
     if (emptyLabel) {
       const start = text.length;
       const label = emptyLabel[1];
-      anchors.push({ id: `${xmlPart}#p${paragraphIndex}#a0`, label, sourceText: '', kind: 'empty_after_label', section, xmlPart, paragraphIndex, start, end: start, insertion: true, protectedFixed: !!protectedReason, protectionReason: protectedReason });
+      const precedingLabel = text.slice(Math.max(0, start - 60), start).trim();
+      const anchorSection = serviceContractProfile.classifyAnchorSection(text, start, start, section, previousSection);
+      const protectionReason = anchorSection === 'witnesses' ? 'witness_block' : anchorSection === 'clauses' ? 'fixed_clause' : anchorSection === 'contracting_party' ? 'contracting_party' : undefined;
+      anchors.push({ id: `${xmlPart}#p${paragraphIndex}#a0`, label, precedingLabel, semanticKey: contextualSemanticKey(label, precedingLabel), sourceText: '', kind: 'empty_after_label', section: anchorSection, xmlPart, paragraphIndex, start, end: start, insertion: true, protectedFixed: !!protectionReason, protectionReason });
     }
   }
   return anchors;
+}
+
+function contextualSemanticKey(label: string, context: string): string | undefined {
+  const normalized = normalizeSemanticText(`${context} ${label}`);
+  if (/\bcpf\b/u.test(normalized)) return 'cpf';
+  if (/\b(rg|identidade|registro geral)\b/u.test(normalized)) return 'rg';
+  if (/\b(telefone|celular|whatsapp)\b/u.test(normalized)) return 'phone';
+  if (/\b(e mail|email)\b/u.test(normalized)) return 'email';
+  if (/representante legal/u.test(normalized)) return 'representative_name';
+  if (/(em ate|prazo|dias uteis|data limite).{0,35}(numero|dia|dias uteis)|dias uteis/u.test(normalized)) return 'prazo_dias';
+  return resolveSemanticConcept(label)?.key;
 }
 
 function inferNearbyLabel(text: string, start: number): string | null {
@@ -94,11 +117,11 @@ export async function readDocx(file: File): Promise<StructuredDocument> {
       for (const match of xml.matchAll(paragraphPattern)) {
         const paragraphXml = match[0];
         const parsed = readParagraph(paragraphXml);
-        const section: DocumentSection = serviceContractProfile.classifyText(parsed.text) ?? currentSection;
+        const section: DocumentSection = serviceContractProfile.classifyText(parsed.text, currentSection) ?? currentSection;
         if (section !== 'general') currentSection = section;
         const kind = partType === 'header' || partType === 'footer' ? partType : inTable(xml, match.index ?? 0) ? 'table_cell' : 'paragraph';
         const standaloneTableLabel = kind === 'table_cell' && /^\s*(?:nome(?: completo)?|CPF|CNPJ|RG|CEP|telefone|celular|e-?mail|banco|ag[eê]ncia|conta|chave PIX|PIX|endereço|representante legal|contratado|prestador|local do evento|valor|data)\s*(?:n[ºo°.]?\s*)?:?\s*$/i.test(parsed.text);
-        let anchors = standaloneTableLabel ? [] : anchorsFor(parsed.text, xmlPart, paragraphIndex, section);
+        let anchors = standaloneTableLabel ? [] : anchorsFor(parsed.text, xmlPart, paragraphIndex, section, currentSection);
         if (!anchors.length && !parsed.text.trim() && kind === 'table_cell') {
           const previous = blocks[blocks.length - 1];
           const priorLabel = previous?.xmlPart === xmlPart && previous.kind === 'table_cell'
@@ -132,7 +155,8 @@ export async function readDocx(file: File): Promise<StructuredDocument> {
       const samePartySignature = anchor.section === 'signatures' && normalizedLabel.includes('nome')
         ? 'service_provider_signature' : anchor.section;
       const scope = anchor.section === 'service_provider' && normalizedLabel.includes('nome') ? 'service_provider_signature' : samePartySignature;
-      const key = `${scope}::${normalizedLabel}`;
+      const semantic = anchor.semanticKey ?? normalizedLabel;
+      const key = `${scope}::${semantic}::${normalizedLabel}`;
       const groupId = repeatedGroups.get(key) ?? `group:${key}`;
       repeatedGroups.set(key, groupId);
       anchor.groupId = groupId;

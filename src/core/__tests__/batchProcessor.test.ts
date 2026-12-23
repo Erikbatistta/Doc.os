@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import PizZip from 'pizzip';
 import { processBatch } from '../engine/batchProcessor';
 import { SpreadsheetSheet, StructuredDocument } from '../types';
+import { selectPrimaryPersonColumn } from '../catalog/semanticDictionary';
 
 function sourceSheet(values: string[]): SpreadsheetSheet {
   const column = { id: 'People::0', header: 'Nome', sourceHeader: 'Nome', index: 0, profile: 'name' as const, profileConfidence: 1, nonEmptyCount: values.length };
@@ -15,10 +16,20 @@ function template(hasAnchor: boolean): { document: StructuredDocument; buffer: A
 }
 
 describe('batchProcessor', () => {
+  it('prioriza a coluna da pessoa principal e ignora representante, contratante e ID', () => {
+    const columns = [
+      { id: 'x::0', header: 'Representante_Legal', sourceHeader: 'Representante_Legal', index: 0, profile: 'name' as const, profileConfidence: 1, nonEmptyCount: 2 },
+      { id: 'x::1', header: 'ID', sourceHeader: 'ID', index: 1, profile: 'number' as const, profileConfidence: 1, nonEmptyCount: 2 },
+      { id: 'x::2', header: 'Nome_Completo', sourceHeader: 'Nome_Completo', index: 2, profile: 'name' as const, profileConfidence: 1, nonEmptyCount: 2 },
+      { id: 'x::3', header: 'Nome_Rep', sourceHeader: 'Nome_Rep', index: 3, profile: 'name' as const, profileConfidence: 1, nonEmptyCount: 2 },
+    ];
+    expect(selectPrimaryPersonColumn(columns)).toBe('Nome_Completo');
+  });
+
   it('gera um documento por linha e torna nomes seguros e únicos', async () => {
     const source = sourceSheet(['A/B', 'A/B']); const input = template(false);
-    const result = await processBatch({ originalBuffer: input.buffer, document: input.document, mappings: [], sheets: [source], selectedSheet: 'People', rowIndices: [0, 1], identifierColumn: 'Nome', fileNamePattern: '{template}_{column}' });
-    expect(result.items.map((item) => item.fileName)).toEqual(['Contrato_A_B.docx', 'Contrato_A_B_2.docx']);
+    const result = await processBatch({ originalBuffer: input.buffer, document: input.document, mappings: [], sheets: [source], selectedSheet: 'People', rowIndices: [0, 1], identifierColumn: 'Nome' });
+    expect(result.items.map((item) => item.fileName)).toEqual(['A_B_Contrato.docx', 'A_B_Contrato_2.docx']);
     expect(result.items.every((item) => item.docxBuffer instanceof ArrayBuffer)).toBe(true);
     expect(result.summary).toEqual({ total: 2, ready: 2, needsReview: 0, errors: 0 });
   });

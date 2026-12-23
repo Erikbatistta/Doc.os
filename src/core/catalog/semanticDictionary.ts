@@ -1,11 +1,15 @@
-import { ValueProfile } from '../types';
+import { SpreadsheetColumn, ValueProfile } from '../types';
 
-export type SemanticKey = ValueProfile | 'company_name' | 'representative_name' | 'event_name' | 'event_location' | 'event_shift' | 'service_role' | 'bank_name';
+export type SemanticKey = ValueProfile | 'company_name' | 'representative_name' | 'prazo_dias' | 'nationality' | 'marital_status' | 'profession' | 'event_name' | 'event_location' | 'event_shift' | 'service_role' | 'bank_name';
 export interface SemanticConcept { key: SemanticKey; canonical: string; aliases: readonly string[]; expectedProfiles: readonly ValueProfile[]; positiveContext: readonly string[]; negativeContext: readonly string[] }
 
 export const semanticConcepts: readonly SemanticConcept[] = [
   { key: 'company_name', canonical: 'empresa contratante', aliases: ['razao social', 'nome da empresa', 'empresa contratante', 'nome fantasia', 'contratante'], expectedProfiles: ['name', 'text'], positiveContext: ['contratante', 'empresa'], negativeContext: ['contratado', 'prestador'] },
   { key: 'representative_name', canonical: 'representante legal', aliases: ['representante legal', 'representante', 'responsavel legal', 'socio administrador'], expectedProfiles: ['name', 'text'], positiveContext: ['representante'], negativeContext: ['prestador'] },
+  { key: 'prazo_dias', canonical: 'prazo em dias', aliases: ['prazo dias', 'prazo em dias', 'dias uteis', 'prazo de pagamento'], expectedProfiles: ['number', 'text'], positiveContext: ['pagamento'], negativeContext: [] },
+  { key: 'nationality', canonical: 'nacionalidade', aliases: ['nacionalidade', 'nacionalidade do contratado'], expectedProfiles: ['text'], positiveContext: ['contratado', 'prestador'], negativeContext: ['contratante'] },
+  { key: 'marital_status', canonical: 'estado civil', aliases: ['estado civil', 'situacao conjugal'], expectedProfiles: ['text'], positiveContext: ['contratado', 'prestador'], negativeContext: ['representante'] },
+  { key: 'profession', canonical: 'profissao', aliases: ['profissao', 'ocupacao', 'atividade profissional'], expectedProfiles: ['text'], positiveContext: ['contratado', 'prestador'], negativeContext: ['contratante'] },
   { key: 'cpf', canonical: 'cpf', aliases: ['cpf', 'cpf do contratado', 'cpf do prestador', 'cadastro de pessoa fisica', 'documento pessoal'], expectedProfiles: ['cpf'], positiveContext: ['contratado', 'prestador', 'pessoa fisica'], negativeContext: ['contratante', 'cnpj'] },
   { key: 'cnpj', canonical: 'cnpj', aliases: ['cnpj', 'cadastro nacional da pessoa juridica', 'documento da empresa'], expectedProfiles: ['cnpj'], positiveContext: ['contratante', 'empresa', 'pessoa juridica'], negativeContext: ['contratado', 'cpf'] },
   { key: 'rg', canonical: 'rg', aliases: ['rg', 'identidade', 'registro geral'], expectedProfiles: ['rg'], positiveContext: ['contratado', 'prestador'], negativeContext: ['cnpj'] },
@@ -29,6 +33,20 @@ export const semanticConcepts: readonly SemanticConcept[] = [
 export function normalizeSemanticText(value: string): string {
   return value.toLocaleLowerCase('pt-BR').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/[()[\]{}:;,.]/g, ' ').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/** Picks the most likely primary-person identifier column without relying on position. */
+export function selectPrimaryPersonColumn(columns: readonly Pick<SpreadsheetColumn, 'header' | 'sourceHeader' | 'index'>[]): string | null {
+  const ranked = columns.flatMap((column) => {
+    const name = normalizeSemanticText(column.sourceHeader);
+    if (/(^| )(rep|representante|contratante|empresa contratante|razao social)( |$)/u.test(name) || /(?:^| )(?:id|codigo)(?: |$)/u.test(name)) return [];
+    const direct = /\b(nome completo|nome do prestador|prestador|contratado|staff|cliente|profissional)\b/u.test(name);
+    const semanticName = resolveSemanticConcept(name)?.key === 'name';
+    if (!direct && !semanticName) return [];
+    const rank = /\bnome completo\b/u.test(name) ? 0 : /\b(nome do prestador|prestador|contratado|profissional|staff|cliente)\b/u.test(name) ? 1 : 2;
+    return [{ column, rank }];
+  }).sort((left, right) => left.rank - right.rank || left.column.index - right.column.index);
+  return ranked[0]?.column.header ?? columns[0]?.header ?? null;
 }
 
 export function resolveSemanticConcept(label: string): SemanticConcept | null {

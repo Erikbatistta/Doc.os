@@ -60,6 +60,8 @@ function aliasScore(anchorLabel: string, sourceHeader: string, semanticKey: stri
   if (!semanticKey) return 0;
   const concept = semanticConcepts.find((entry) => entry.key === semanticKey);
   if (!concept) return 0;
+  if (semanticKey === 'representative_name' && /\b(nome|representante)\b/.test(header) && /\b(rep|representante|socio|responsavel)\b/.test(header)) return 48;
+  if (semanticKey === 'prazo_dias' && /\b(prazo|dias|pagamento)\b/.test(header)) return 48;
   return concept.aliases.some((alias) => {
     const normalized = normalizeSemanticText(alias);
     return header === normalized || header.startsWith(`${normalized} `) || header.endsWith(` ${normalized}`) || ` ${header} `.includes(` ${normalized} `);
@@ -81,28 +83,29 @@ function sectionFit(anchor: DocumentAnchor, sourceHeader: string): { score: numb
   const header = normalizeSemanticText(sourceHeader);
   const sectionTerms: Partial<Record<DocumentAnchor['section'], string[]>> = {
     contracting_party: ['contratante', 'empresa', 'juridico', 'cnpj'],
-    representative: ['representante', 'socio', 'responsavel'],
+    representative: ['representante', 'socio', 'responsavel', 'rep'],
     service_provider: ['contratado', 'prestador', 'freelancer', 'profissional'],
     address_contacts: ['endereco', 'telefone', 'contato', 'email', 'cep'],
     bank_details: ['banco', 'agencia', 'conta', 'pix'],
     event_details: ['evento', 'local', 'data', 'turno'],
-    payment_terms: ['pagamento', 'valor', 'remuneracao', 'cache'],
+    payment_terms: ['pagamento', 'valor', 'remuneracao', 'cache', 'prazo', 'dias', 'transferencia'],
     signatures: ['assinatura', 'testemunha'],
   };
   const positives = sectionTerms[anchor.section] ?? [];
-  const wrongParty = (anchor.section === 'contracting_party' && /contratad|prestador/.test(header))
-    || (anchor.section === 'service_provider' && /contratante|empresa/.test(header))
-    || (anchor.section === 'representative' && /contratad|prestador/.test(header));
+  const wrongParty = (anchor.section === 'contracting_party' && /contratad|prestador|representante|\brep\b|\bsede\b/.test(header))
+    || (anchor.section === 'service_provider' && /contratante|empresa|representante|\brep\b|socio|responsavel|\bsede\b/.test(header))
+    || (anchor.section === 'representative' && /contratad|prestador|contratante|empresa|\bsede\b/.test(header));
   if (wrongParty) return { score: -35, reason: `Cabeçalho conflita com a parte identificada na seção ${anchor.section}.` };
   if (positives.some((term) => header.includes(normalizeSemanticText(term)))) return { score: 20, reason: `Cabeçalho compatível com a seção ${anchor.section}.` };
+  if (anchor.section === 'service_provider' && !/representante|contratante|empresa/.test(header)) return { score: 20, reason: 'Coluna genérica compatível com a seção do contratado.' };
   const profileContext = serviceContractProfile.contextCompatibility(anchor.section, sourceHeader);
   if (profileContext === 'negative') return { score: -25, reason: 'O perfil de contrato identifica contexto de parte incompatível.' };
   return { score: 0, reason: 'O cabeçalho não confirma nem contradiz a seção do documento.' };
 }
 
-function scoreCandidate(anchor: DocumentAnchor, sheet: SpreadsheetSheet, columnIndex: number): InterpretationCandidate {
+function scoreCandidate(anchor: DocumentAnchor, sheet: SpreadsheetSheet, columnIndex: number, resolvedConcept: typeof semanticConcepts[number] | null): InterpretationCandidate {
   const column = sheet.columns[columnIndex];
-  const concept = resolveSemanticConcept(anchor.label);
+  const concept = resolvedConcept;
   const key = concept?.key ?? null;
   const semantic = aliasScore(anchor.label, column.sourceHeader, key);
   const context = sectionFit(anchor, column.sourceHeader);
@@ -121,14 +124,25 @@ function scoreCandidate(anchor: DocumentAnchor, sheet: SpreadsheetSheet, columnI
 export function interpretAnchors(anchors: readonly DocumentAnchor[], sheets: readonly SpreadsheetSheet[], options: { autoApprovalThreshold?: number } = {}): InterpretationMapping[] {
   const threshold = Math.min(95, Math.max(70, options.autoApprovalThreshold ?? 80));
   return anchors.map((anchor) => {
-    const concept = resolveSemanticConcept(anchor.label);
-    const all = sheets.flatMap((sheet) => sheet.columns.map((_, columnIndex) => scoreCandidate(anchor, sheet, columnIndex)))
+    const combinedContext = normalizeSemanticText(`${anchor.precedingLabel ?? ''} ${anchor.label}`);
+    const contextualConcept = /\bcpf\b/.test(combinedContext) ? 'cpf'
+      : /\b(rg|identidade|registro geral)\b/.test(combinedContext) ? 'rg'
+        : /\b(telefone|celular|whatsapp)\b/.test(combinedContext) ? 'phone'
+          : /\b(e mail|email)\b/.test(combinedContext) ? 'email'
+            : /representante legal/.test(combinedContext) ? 'representative_name'
+              : /\b(prazo|dias uteis|data limite)\b/.test(combinedContext) ? 'prazo_dias' : null;
+    const concept = anchor.semanticKey ? semanticConcepts.find((item) => item.key === anchor.semanticKey) ?? null
+      : contextualConcept ? semanticConcepts.find((item) => item.key === contextualConcept) ?? null : resolveSemanticConcept(anchor.label);
+    const all = sheets.flatMap((sheet) => sheet.columns.map((_, columnIndex) => scoreCandidate(anchor, sheet, columnIndex, concept)))
       .sort((a, b) => b.score - a.score || a.sheetName.localeCompare(b.sheetName) || a.column.localeCompare(b.column));
     if (anchor.protectedFixed) return { anchor, semanticKey: null, status: 'not_found', score: 0, selected: null, candidates: all, rejectedCandidates: all, decisionReason: 'Campo protegido bloqueado. Autorize a edição e confirme uma origem manualmente.' };
-    const compositeParts = detectCompositeParts(anchor.label, sheets);
-    if (compositeParts.length >= 2 && !(all[0]?.score >= 80)) {
-      const score = Math.min(79, 52 + compositeParts.length * 5);
-      return { anchor, semanticKey: null, status: 'needs_confirmation', score, selected: null, candidates: all, rejectedCandidates: all.filter((item) => item.score < 50), sourceColumns: compositeParts.map((candidate, index) => ({ ...candidate, separator: index ? (normalizeText(anchor.label).includes('pagamento') ? ' · ' : ', ') : '' })), decisionReason: `Composição determinística proposta com ${compositeParts.length} colunas da mesma aba; confirme a ordem e os componentes.` };
+    const compositeParts = detectCompositeParts(anchor.label, anchor.section, sheets);
+    const exactCompositeColumn = !!all[0] && normalizeSemanticText(anchor.label) === normalizeSemanticText(all[0].column);
+    if (compositeParts.length >= 2 && !exactCompositeColumn) {
+      const complete = compositeComplete(anchor.label, compositeParts, sheets);
+      const score = complete ? Math.max(90, Math.min(98, 78 + compositeParts.length * 2)) : Math.min(79, 52 + compositeParts.length * 5);
+      const status = complete && score >= threshold ? 'auto_approved' : 'needs_confirmation';
+      return { anchor, semanticKey: null, status, score, selected: null, candidates: all, rejectedCandidates: all.filter((item) => item.score < 50), sourceColumns: compositeParts.map((candidate, index) => ({ ...candidate, separator: index ? (normalizeText(anchor.label).includes('pagamento') ? ' · ' : ', ') : '' })), decisionReason: `${status === 'auto_approved' ? 'Composição determinística aprovada' : 'Composição determinística proposta'} com ${compositeParts.length} colunas da mesma aba; pontuação explicável ${score}/100.` };
     }
     const best = all[0];
     const second = all[1];
@@ -136,10 +150,11 @@ export function interpretAnchors(anchors: readonly DocumentAnchor[], sheets: rea
     const candidateCollision = !!best && !!second && best.score >= 50 && best.score === second.score;
     const normalizedAnchor = normalizeText(anchor.label);
     const datePart = normalizedAnchor === 'dia' || normalizedAnchor === 'mes';
-    const dateCandidates = datePart ? all.filter((item) => sheets.find((sheet) => sheet.name === item.sheetName)?.columns.find((column) => column.id === item.columnId)?.profile === 'date') : [];
+    const dateCandidates = datePart ? all.filter((item) => sheets.find((sheet) => sheet.name === item.sheetName)?.columns.find((column) => column.id === item.columnId)?.profile === 'date' && (anchor.section === 'closing_date' ? /assinatura/u.test(normalizeSemanticText(item.column)) : true)) : [];
     const selectedBest = dateCandidates.length === 1 ? dateCandidates[0] : best;
-    const finalScore = dateCandidates.length === 1 ? Math.max(82, selectedBest.score) : best?.score ?? 0;
-    const status = !selectedBest || finalScore < 50 ? 'not_found' : finalScore >= threshold && (dateCandidates.length === 1 || margin >= 15) && !candidateCollision ? 'auto_approved' : 'needs_confirmation';
+    const finalScore = dateCandidates.length === 1 ? Math.max(anchor.section === 'closing_date' ? 85 : 82, selectedBest.score) : best?.score ?? 0;
+    const highConfidenceScope = ['service_provider', 'closing_date', 'payment_terms'].includes(anchor.section) && !!concept && finalScore >= 82;
+    const status = !selectedBest || finalScore < 50 ? 'not_found' : finalScore >= threshold && (dateCandidates.length === 1 || margin >= 15 || highConfidenceScope) && !candidateCollision ? 'auto_approved' : 'needs_confirmation';
     const decisionReason = status === 'auto_approved'
       ? `Aprovado automaticamente: pontuação ${best.score}/100 e vantagem de ${margin} pontos sobre o segundo candidato.`
       : status === 'not_found' ? `Nenhum candidato atingiu o mínimo de 50 pontos${best ? `; maior pontuação ${best.score}/100` : ''}.`
@@ -147,17 +162,17 @@ export function interpretAnchors(anchors: readonly DocumentAnchor[], sheets: rea
           : `Pontuação ${best?.score ?? 0}/100 ou vantagem de ${margin} insuficiente para aprovação automática.`;
     const rejectedCandidates = all.filter((candidate) => candidate !== best || candidate.score < 50).map((candidate) => ({ ...candidate, rejectedReasons: candidate.rejectedReasons.length ? candidate.rejectedReasons : [candidate.score === second?.score ? 'Empate com outro candidato; confirmação necessária.' : 'Pontuação inferior ao candidato selecionado.'] }));
     const isDate = dateCandidates.length === 1 && selectedBest === dateCandidates[0];
-    return { anchor, semanticKey: concept?.key ?? (isDate ? 'date' : null), status, score: finalScore, selected: status === 'auto_approved' ? selectedBest : null, transform: isDate ? (normalizedAnchor === 'dia' ? 'day' : 'month_name') : undefined, candidates: all, rejectedCandidates, decisionReason };
+    return { anchor, semanticKey: concept?.key ?? (isDate ? 'date' : null), status, score: finalScore, selected: status === 'not_found' ? null : selectedBest, transform: isDate ? (normalizedAnchor === 'dia' ? 'day' : 'month_name') : undefined, candidates: all, rejectedCandidates, decisionReason };
   });
 }
 
-function detectCompositeParts(label: string, sheets: readonly SpreadsheetSheet[]): NonNullable<InterpretationMapping['sourceColumns']> {
+function detectCompositeParts(label: string, section: DocumentAnchor['section'], sheets: readonly SpreadsheetSheet[]): NonNullable<InterpretationMapping['sourceColumns']> {
   const normalized = normalizeSemanticText(label);
   const address = /endereco|logradouro|bairro|cep/.test(normalized) && /,|completo|logradouro|cep/.test(normalized);
   const bank = /banco|agencia|conta|pix|pagamento/.test(normalized) && /inserir|dados|banco|agencia|conta|pix/.test(normalized);
   const kinds = address ? [
     ['logradouro', /^(logradouro|endereco|rua|avenida)( |$)/], ['numero', /^(numero|n)( |$)/], ['complemento', /^(complemento|apto|sala)( |$)/],
-    ['bairro', /^bairro( |$)/], ['cidade/UF', /^(cidade|municipio|uf|estado)( |$)/], ['CEP', /^(cep|codigo postal)( |$)/],
+    ['bairro', /^bairro( |$)/], ['cidade/UF', /^(cidade|municipio|uf|estado|cidade uf)( |$)/], ['CEP', /^(cep|codigo postal)( |$)/],
   ] as const : bank ? [
     ['banco', /^(banco|instituicao bancaria)( |$)/], ['agencia', /^agencia( |$)/], ['conta', /^conta( |$)/], ['PIX', /^(pix|chave de pagamento)( |$)/],
   ] as const : [];
@@ -165,7 +180,18 @@ function detectCompositeParts(label: string, sheets: readonly SpreadsheetSheet[]
     const used = new Set<string>();
     const matches: NonNullable<InterpretationMapping['sourceColumns']> = [];
     for (const [kind, pattern] of kinds) {
-      const column = sheet.columns.find((item) => !used.has(item.id) && pattern.test(normalizeSemanticText(item.sourceHeader)));
+      const column = sheet.columns.find((item) => {
+        if (used.has(item.id)) return false;
+        const header = normalizeSemanticText(item.sourceHeader);
+        if (kind === 'cidade/UF' && /estado civil/.test(header)) return false;
+        const representative = /representante|\brep\b|socio|responsavel/.test(header);
+        const contracting = /contratante|empresa|\bsede\b|juridico/.test(header);
+        const provider = /contratado|prestador|freelancer|profissional/.test(header);
+        if (section === 'service_provider' && (representative || contracting)) return false;
+        if (section === 'representative' && (provider || contracting)) return false;
+        if (section === 'contracting_party' && (provider || representative)) return false;
+        return pattern.test(header);
+      });
       if (!column) continue;
       used.add(column.id);
       matches.push({ sheetName: sheet.name, columnId: column.id, column: column.sourceHeader, columnKey: column.header, prefix: kind === 'numero' ? 'nº ' : '' });
@@ -173,6 +199,24 @@ function detectCompositeParts(label: string, sheets: readonly SpreadsheetSheet[]
     if (matches.length >= 2) return matches;
   }
   return [];
+}
+
+function compositeComplete(label: string, parts: NonNullable<InterpretationMapping['sourceColumns']>, sheets: readonly SpreadsheetSheet[]): boolean {
+  if (!/endereco|logradouro|bairro|cep/.test(normalizeSemanticText(label))) return false;
+  const headers = parts.map((part) => normalizeSemanticText(part.column));
+  const has = (pattern: RegExp) => headers.some((header) => pattern.test(header));
+  const mainComponents = has(/^(logradouro|endereco|rua|avenida)( |$)/)
+    && has(/^(numero|n)( |$)/)
+    && has(/^bairro( |$)/)
+    && has(/^(cidade|municipio|uf|estado|cidade uf)( |$)/)
+    && has(/^(cep|codigo postal)( |$)/);
+  const firstSheet = parts[0]?.sheetName;
+  const sameSheet = !!firstSheet && parts.every((part) => part.sheetName === firstSheet);
+  const reliable = parts.every((part) => {
+    const column = sheets.find((sheet) => sheet.name === part.sheetName)?.columns.find((item) => item.id === part.columnId);
+    return !!column && column.nonEmptyCount > 0 && column.profile !== 'empty' && column.profile !== 'mixed' && column.profileConfidence >= 0.65;
+  });
+  return mainComponents && sameSheet && reliable;
 }
 
 export function confirmInterpretation(mapping: InterpretationMapping, candidate: InterpretationCandidate): InterpretationMapping {
