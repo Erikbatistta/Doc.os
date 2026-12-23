@@ -1,21 +1,32 @@
 import { Activity, ArrowLeftRight, Clock3, FileArchive, FileText, LayoutDashboard, ScanLine, Settings as SettingsIcon } from 'lucide-react';
 
-interface SidebarProps { page: 'dashboard' | 'process' | 'batch' | 'scanner' | 'library' | 'history' | 'settings'; onNavigate: (page: 'dashboard' | 'process' | 'batch' | 'scanner' | 'library' | 'history' | 'settings') => void }
-export function Sidebar({ page, onNavigate }: SidebarProps) {
+type Page = 'dashboard' | 'process' | 'batch' | 'scanner' | 'library' | 'history' | 'settings';
+interface SidebarProps {
+  page: Page;
+  onNavigate: (page: Page) => void;
+  collapsed: boolean;
+  mobileOpen: boolean;
+  onClose: () => void;
+}
+
+export function Sidebar({ page, onNavigate, collapsed, mobileOpen, onClose }: SidebarProps) {
   const items = [
-    { label: 'Dashboard', icon: LayoutDashboard, page: 'dashboard' as const },
-    { label: 'Novo Processamento', icon: ArrowLeftRight, page: 'process' as const },
-    { label: 'Processamento em Lote', icon: FileArchive, page: 'batch' as const },
+    { label: 'Visão geral', icon: LayoutDashboard, page: 'dashboard' as const },
+    { label: 'Novo documento', icon: ArrowLeftRight, page: 'process' as const },
+    { label: 'Documentos em lote', icon: FileArchive, page: 'batch' as const },
+    { label: 'Biblioteca de Modelos', icon: FileText, page: 'library' as const },
+    { label: 'Histórico', icon: Clock3, page: 'history' as const },
+    { label: 'Digitalizador', icon: ScanLine, page: 'scanner' as const },
+    { label: 'Configurações', icon: SettingsIcon, page: 'settings' as const },
   ];
-  return <aside className="sidebar">
-    <div className="brand"><div className="brand-mark"><Activity size={18} /></div><span>DOC<span className="brand-dot">.</span>OS</span></div>
+  const select = (target: Page) => {
+    onNavigate(target);
+    onClose();
+  };
+  return <aside className={`sidebar ${collapsed ? 'is-collapsed' : ''} ${mobileOpen ? 'mobile-open' : ''}`}>
+    <div className="sidebar-brand-row"><div className="brand" title="DOC.OS"><div className="brand-mark"><Activity size={18} /></div><span>DOC<span className="brand-dot">.</span>OS</span></div></div>
     <div className="nav-label">ESPAÇO DE TRABALHO</div>
-    <nav>{items.map(({ label, icon: Icon, page: itemPage }) => <button key={label} className={`nav-item ${page === itemPage ? 'active' : ''}`} onClick={() => onNavigate(itemPage)}><Icon size={17} />{label}</button>)}
-      <button className={`nav-item ${page === 'library' ? 'active' : ''}`} onClick={() => onNavigate('library')}><FileText size={17} /><span>Biblioteca de Modelos</span></button>
-      <button className={`nav-item ${page === 'history' ? 'active' : ''}`} onClick={() => onNavigate('history')}><Clock3 size={17} /><span>Histórico</span></button>
-      <button className={`nav-item ${page === 'scanner' ? 'active' : ''}`} onClick={() => onNavigate('scanner')}><ScanLine size={17} /><span>Digitalizador</span></button>
-      <button className={`nav-item ${page === 'settings' ? 'active' : ''}`} onClick={() => onNavigate('settings')}><SettingsIcon size={17} /><span>Configurações</span></button>
-    </nav>
-    <div className="sidebar-footer"><span className="privacy-dot" />Processamento local ativo</div>
+    <nav>{items.map(({ label, icon: Icon, page: itemPage }) => <button key={itemPage} title={label} aria-label={label} className={`nav-item ${page === itemPage ? 'active' : ''}`} onClick={() => select(itemPage)}><Icon size={18} /><span className="nav-item-label">{label}</span></button>)}</nav>
+    <div className="sidebar-footer"><span className="privacy-dot" /><span className="sidebar-footer-label">Processamento local ativo</span></div>
   </aside>;
 }
