@@ -1,12 +1,13 @@
 import { SpreadsheetColumn, ValueProfile } from '../types';
 
-export type SemanticKey = ValueProfile | 'company_name' | 'representative_name' | 'prazo_dias' | 'nationality' | 'marital_status' | 'profession' | 'event_name' | 'event_location' | 'event_shift' | 'service_role' | 'bank_name';
+export type SemanticKey = ValueProfile | 'company_name' | 'representative_name' | 'prazo_dias' | 'dados_bancarios_pix' | 'nationality' | 'marital_status' | 'profession' | 'event_name' | 'event_location' | 'event_shift' | 'service_role' | 'bank_name';
 export interface SemanticConcept { key: SemanticKey; canonical: string; aliases: readonly string[]; expectedProfiles: readonly ValueProfile[]; positiveContext: readonly string[]; negativeContext: readonly string[] }
 
 export const semanticConcepts: readonly SemanticConcept[] = [
   { key: 'company_name', canonical: 'empresa contratante', aliases: ['razao social', 'nome da empresa', 'empresa contratante', 'nome fantasia', 'contratante'], expectedProfiles: ['name', 'text'], positiveContext: ['contratante', 'empresa'], negativeContext: ['contratado', 'prestador'] },
   { key: 'representative_name', canonical: 'representante legal', aliases: ['representante legal', 'representante', 'responsavel legal', 'socio administrador'], expectedProfiles: ['name', 'text'], positiveContext: ['representante'], negativeContext: ['prestador'] },
   { key: 'prazo_dias', canonical: 'prazo em dias', aliases: ['prazo dias', 'prazo em dias', 'dias uteis', 'prazo de pagamento'], expectedProfiles: ['number', 'text'], positiveContext: ['pagamento'], negativeContext: [] },
+  { key: 'dados_bancarios_pix', canonical: 'dados bancários e PIX', aliases: ['dados bancarios', 'dados para pagamento', 'chave pix', 'pix'], expectedProfiles: ['text', 'pix'], positiveContext: ['pagamento', 'bancario'], negativeContext: [] },
   { key: 'nationality', canonical: 'nacionalidade', aliases: ['nacionalidade', 'nacionalidade do contratado'], expectedProfiles: ['text'], positiveContext: ['contratado', 'prestador'], negativeContext: ['contratante'] },
   { key: 'marital_status', canonical: 'estado civil', aliases: ['estado civil', 'situacao conjugal'], expectedProfiles: ['text'], positiveContext: ['contratado', 'prestador'], negativeContext: ['representante'] },
   { key: 'profession', canonical: 'profissao', aliases: ['profissao', 'ocupacao', 'atividade profissional'], expectedProfiles: ['text'], positiveContext: ['contratado', 'prestador'], negativeContext: ['contratante'] },

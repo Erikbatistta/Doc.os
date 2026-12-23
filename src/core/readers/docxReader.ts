@@ -66,6 +66,9 @@ function anchorsFor(text: string, xmlPart: string, paragraphIndex: number, secti
 }
 
 function contextualSemanticKey(label: string, context: string): string | undefined {
+  const normalizedContext = normalizeSemanticText(context);
+  if (/\bchave pix\b|\bpix\b/u.test(normalizedContext)) return 'pix';
+  if (/dados bancarios|informacoes bancarias|conta bancaria|chave pix|\bpix\b|dados para pagamento/u.test(normalizedContext)) return 'dados_bancarios_pix';
   const normalizedLabel = normalizeSemanticText(label);
   const genericLabel = ['numero', 'n', 'nº', 'n°', 'valor', 'texto'].includes(normalizedLabel);
   const explicitConcept = genericLabel ? undefined : resolveSemanticConcept(label)?.key;
@@ -84,8 +87,11 @@ function contextualSemanticKey(label: string, context: string): string | undefin
 
 function immediatePrecedingLabel(text: string, start: number): string {
   const prefix = text.slice(Math.max(0, start - 60), start);
-  const hardBoundary = Math.max(prefix.lastIndexOf(']'), prefix.lastIndexOf(','), prefix.lastIndexOf(';'), prefix.lastIndexOf('\n'));
-  let label = prefix.slice(hardBoundary + 1);
+  const lineBreak = prefix.lastIndexOf('\n');
+  const currentSegment = lineBreak >= 0 ? prefix.slice(lineBreak + 1) : prefix;
+  const segment = currentSegment.trim() ? currentSegment : lineBreak >= 0 ? prefix.slice(0, lineBreak) : prefix;
+  const hardBoundary = Math.max(segment.lastIndexOf(']'), segment.lastIndexOf(','), segment.lastIndexOf(';'));
+  let label = segment.slice(hardBoundary + 1);
   const colon = label.lastIndexOf(':');
   if (colon >= 0 && label.slice(colon + 1).trim()) label = label.slice(colon + 1);
   return label.trim();

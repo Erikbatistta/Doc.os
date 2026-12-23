@@ -166,6 +166,11 @@ export function fillInterpretedDocx(
       const rawValue = candidate && row ? String(row[candidate.columnKey] ?? '') : '';
       const value = mapping.sourceColumns?.length ? composed : mapping.transform ? transformDatePart(rawValue, mapping.transform) : rawValue;
       const tag = mapping.anchor.sourceText || `[${mapping.anchor.label}]`;
+      if (mapping.semanticKey === 'pix' && !value.trim()) {
+        emptyTags.push(tag);
+        anchorSources.push({ anchorId: mapping.anchor.id, sourceSheet: candidate?.sheetName ?? null, sourceColumn: candidate?.column ?? null, value: '', status: 'empty_cell' });
+        continue;
+      }
       if (candidate) usedColumnIds.add(candidate.columnId);
       if (value.length) filledTags.push(tag); else emptyTags.push(tag);
       anchorSources.push({ anchorId: mapping.anchor.id, sourceSheet: candidate?.sheetName ?? mapping.sourceColumns?.[0]?.sheetName ?? null, sourceColumn: mapping.sourceColumns?.map((source) => source.column).join(' + ') ?? candidate?.column ?? null, value, status: mapping.protectedAuthorized ? 'manual_protected_authorized' : mapping.status });

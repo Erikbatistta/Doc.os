@@ -2,6 +2,7 @@
 import { FillResult } from '../engine/docxFiller';
 import { hasMappingMismatch } from '../mapper/fieldMapper';
 import { findValueConflicts } from '../mapper/fieldMapper';
+import { normalizeSemanticText } from '../catalog/semanticDictionary';
 
 export interface AuditInput {
   fillResult: FillResult | null;
@@ -129,6 +130,24 @@ export function createInterpretationAudit(input: {
     const nonEmptyValues = values.filter(Boolean);
     const value = nonEmptyValues.join(mapping.sourceColumns?.[1]?.separator ?? ', ');
     const columnName = parts.map((part) => part.column).join(' + ');
+    if (mapping.semanticKey === 'dados_bancarios_pix' || anchor.semanticKey === 'dados_bancarios_pix') {
+      const directHeader = normalizeSemanticText(candidate?.column ?? '');
+      const directBundle = /dados bancarios|dados para pagamento|informacoes bancarias/u.test(directHeader);
+      if (!directBundle) {
+        const normalizedParts = parts.map((part) => normalizeSemanticText(part.column));
+        const categories: Array<{ name: string; matcher: RegExp }> = [
+          { name: 'Banco', matcher: /banco|instituicao financeira|instituicao bancaria/u },
+          { name: 'Agência', matcher: /agencia|^ag$/u },
+          { name: 'Conta', matcher: /conta|numero da conta|numero conta|^cc$/u },
+          { name: 'Chave PIX', matcher: /pix|chave/u },
+        ];
+        const missing = categories.filter(({ matcher }) => {
+          const index = normalizedParts.findIndex((header) => matcher.test(header));
+          return index < 0 || !values[index];
+        }).map(({ name }) => name);
+        if (missing.length) issues.push({ code: 'BANKING_DATA_INCOMPLETE', severity: 'warning', message: `Dados bancários incompletos para “${anchor.label}”; não localizados ou vazios: ${missing.join(', ')}.` });
+      }
+    }
     const rowIndex = parts.length ? input.selectedRows[parts[0].sheetName] ?? 0 : 0;
     const score = candidate?.score ?? mapping.score;
     foundData.push({ anchorId: anchor.id, label: anchor.label, sheetName: parts.map((part) => part.sheetName).join(', '), column: columnName, rowIndex, value, score, evidences: [mapping.decisionReason, ...(candidate?.evidences ?? []), ...(mapping.protectedAuthorized ? ['Campo protegido editado após autorização explícita.'] : [])] });

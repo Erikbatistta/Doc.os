@@ -5,6 +5,7 @@ import { fillInterpretedDocument, transformDatePart } from '../engine/docxFiller
 import { DocumentAnchor, SpreadsheetSheet, StructuredDocument } from '../types';
 import { serviceContractProfile } from '../profiles/serviceContractProfile';
 import { readDocx } from '../readers/docxReader';
+import { createInterpretationAudit } from '../audit/auditEngine';
 
 function anchor(label: string, section: DocumentAnchor['section'] = 'general', protectedFixed = false): DocumentAnchor {
   const sourceText = `{{${label}}}`;
@@ -13,6 +14,12 @@ function anchor(label: string, section: DocumentAnchor['section'] = 'general', p
 function sheet(columns: Array<{ header: string; profile: SpreadsheetSheet['columns'][number]['profile']; value?: string }>): SpreadsheetSheet {
   const mapped = columns.map((column, index) => ({ id: `S::${index}`, header: column.header, sourceHeader: column.header, index, profile: column.profile, profileConfidence: 1, nonEmptyCount: column.value ? 1 : 0 }));
   return { name: 'S', headerRowIndex: 0, headers: mapped.map((item) => item.header), columns: mapped, rows: [Object.fromEntries(columns.map((item) => [item.header, item.value ?? '']))], sampleRows: [], totalRows: 1 };
+}
+function sheetWithRows(columns: Array<{ header: string; profile: SpreadsheetSheet['columns'][number]['profile']; values: string[] }>): SpreadsheetSheet {
+  const mapped = columns.map((column, index) => ({ id: `S::${index}`, header: column.header, sourceHeader: column.header, index, profile: column.profile, profileConfidence: 1, nonEmptyCount: column.values.filter((value) => value.trim()).length }));
+  const totalRows = Math.max(0, ...columns.map((column) => column.values.length));
+  const rows = Array.from({ length: totalRows }, (_, rowIndex) => Object.fromEntries(columns.map((column) => [column.header, column.values[rowIndex] ?? ''])));
+  return { name: 'S', headerRowIndex: 0, headers: mapped.map((item) => item.header), columns: mapped, rows, sampleRows: rows.slice(0, 5), totalRows };
 }
 
 describe('fieldMapper determinístico', () => {
@@ -171,10 +178,13 @@ describe('fieldMapper determinístico', () => {
     expect(contractorNumbers.every((item) => item.selected?.column !== 'Numero')).toBe(true);
     const address = mappings.find((item) => item.anchor.label === 'Endereço completo');
     const bank = mappings.find((item) => item.anchor.label === 'inserir dados para pagamento');
+    expect(bank?.anchor.semanticKey).toBe('pix');
     expect(address?.sourceColumns?.map((part) => part.column)).toEqual(['Logradouro', 'Numero', 'Complemento', 'Bairro', 'Cidade_UF', 'CEP']);
     expect(bank?.status).toBe('auto_approved');
     expect(bank?.score).toBeGreaterThanOrEqual(88);
-    expect(bank?.sourceColumns?.map((part) => part.column)).toEqual(['Banco', 'Agencia', 'Conta', 'Tipo_Conta', 'Chave_PIX']);
+    expect(bank?.semanticKey).toBe('pix');
+    expect(bank?.sourceColumns).toBeUndefined();
+    expect(bank?.selected?.column).toBe('Chave_PIX');
     const filled = fillInterpretedDocument(original, document, mappings, [source], { S: 0 });
     const outputZip = new PizZip(await filled.blob.arrayBuffer());
     const outputXml = outputZip.file('word/document.xml')?.asText() ?? '';
@@ -184,7 +194,80 @@ describe('fieldMapper determinístico', () => {
     expect(outputXml).toContain('SP-456789');
     expect(outputXml).toContain('111.444.777-35');
     expect(outputXml).toContain('Rua das Acácias, 240, Apto 12, Centro, Araxá/MG, 38183-000');
-    expect(outputXml).toContain('Nubank (260) | Ag: 0001 | Cc: 9876543-2 | Tipo: Corrente | PIX: 123.456.789-00');
+    expect(outputXml).toContain('dados bancários / chave PIX: 123.456.789-00');
+  });
+
+  it('preenche somente a coluna PIX de três contratados em âncora dividida entre runs', async () => {
+    const xml = '<w:document xmlns:w="urn:w"><w:body><w:p><w:r><w:t>dados bancários / chave PIX: [inserir dados para </w:t></w:r>'
+      + '<w:r><w:t>pagamento];</w:t></w:r></w:p></w:body></w:document>';
+    const zip = new PizZip(); zip.file('word/document.xml', xml);
+    const original = zip.generate({ type: 'arraybuffer' });
+    const document = await readDocx(new File([original], 'banking-runs.docx'));
+    expect(document.anchors).toHaveLength(1);
+    expect(document.anchors[0]?.semanticKey).toBe('pix');
+    const source = sheetWithRows([
+      { header: 'Nome do Contratado', profile: 'name', values: ['Lucas Almeida Ferreira', 'Mariana Costa Nogueira', 'Rafael Mendes Oliveira', 'Pessoa Parcial', ''] },
+      { header: 'Instituição Financeira', profile: 'text', values: ['Nubank (260)', 'Banco Inter (077)', 'Itaú (341)', 'Banco Parcial (001)', ''] },
+      { header: 'Agência Bancária', profile: 'bank_branch', values: ['0001', '0001', '4521', '0007', ''] },
+      { header: 'Conta Corrente', profile: 'bank_account', values: ['9876543-2', '1122334-5', '55667-8', '', ''] },
+      { header: 'Tipo de Conta', profile: 'text', values: ['Corrente', 'Corrente', '', '', ''] },
+      { header: 'Chave PIX do Prestador', profile: 'pix', values: ['123.456.789-00', 'mariana.nogueira@teste.com.br', '(11) 98765-1122', '', ''] },
+    ]);
+    const mappings = interpretAnchors(document.anchors, [source]);
+    const mapping = mappings[0];
+    expect(mapping?.status).toBe('auto_approved');
+    expect(mapping?.score).toBeGreaterThanOrEqual(88);
+    expect(mapping?.semanticKey).toBe('pix');
+    expect(mapping?.sourceColumns).toBeUndefined();
+    expect(mapping?.selected?.column).toBe('Chave PIX do Prestador');
+    const expected = [
+      'dados bancários / chave PIX: 123.456.789-00;',
+      'dados bancários / chave PIX: mariana.nogueira@teste.com.br;',
+      'dados bancários / chave PIX: (11) 98765-1122;',
+    ];
+    for (let rowIndex = 0; rowIndex < expected.length; rowIndex += 1) {
+      const filled = fillInterpretedDocument(original, document, mappings, [source], { S: rowIndex });
+      const outputXml = new PizZip(await filled.blob.arrayBuffer()).file('word/document.xml')?.asText() ?? '';
+      expect(outputXml.replace(/<[^>]+>/g, '')).toContain(expected[rowIndex]);
+      if (rowIndex < 3) expect(outputXml).not.toContain('[inserir dados para pagamento]');
+      else expect(outputXml).toContain('[inserir dados para pagamento]');
+    }
+    const empty = fillInterpretedDocument(original, document, mappings, [source], { S: 4 });
+    expect(empty.metadata.emptyTags).toContain('[inserir dados para pagamento]');
+    const emptyAudit = createInterpretationAudit({ fillResult: empty, mappings, sheets: [source], selectedRows: { S: 4 }, document });
+    expect(emptyAudit.emptyDocumentFields.some((field) => field.tag === '[inserir dados para pagamento]' && field.reason === 'empty_cell')).toBe(true);
+  });
+
+  it('aprova diretamente uma coluna única de dados bancários ou PIX', () => {
+    const pixAnchor = { ...anchor('inserir dados para pagamento', 'service_provider'), precedingLabel: 'dados bancários / chave PIX:' };
+    const pixMapping = interpretAnchors([pixAnchor], [sheet([{ header: 'Chave de pagamento PIX', profile: 'pix', value: 'mariana.nogueira@teste.com.br' }])])[0];
+    expect(pixMapping?.semanticKey).toBe('pix');
+    expect(pixMapping?.status).toBe('auto_approved');
+    expect(pixMapping?.score).toBeGreaterThanOrEqual(88);
+    expect(pixMapping?.selected?.column).toBe('Chave de pagamento PIX');
+    const genericBankAnchor = { ...anchor('inserir dados para pagamento', 'service_provider'), precedingLabel: 'dados bancários:' };
+    const bankMapping = interpretAnchors([genericBankAnchor], [sheet([{ header: 'Dados_Bancarios', profile: 'text', value: 'Itaú (341) | Ag: 4521 | Cc: 55667-8' }])])[0];
+    expect(bankMapping?.semanticKey).toBe('dados_bancarios_pix');
+    expect(bankMapping?.selected?.column).toBe('Dados_Bancarios');
+  });
+
+  it('não usa CPF, telefone ou e-mail como PIX quando não há coluna PIX e preserva a âncora no DOCX', async () => {
+    const xml = '<w:document xmlns:w="urn:w"><w:body><w:p><w:r><w:t>dados bancários / chave PIX: [inserir dados para pagamento];</w:t></w:r></w:p></w:body></w:document>';
+    const zip = new PizZip(); zip.file('word/document.xml', xml);
+    const original = zip.generate({ type: 'arraybuffer' });
+    const document = await readDocx(new File([original], 'pix-missing.docx'));
+    const source = sheet([
+      { header: 'CPF', profile: 'cpf', value: '123.456.789-00' },
+      { header: 'Telefone', profile: 'phone', value: '(11) 98765-1122' },
+      { header: 'E-mail', profile: 'email', value: 'teste@exemplo.com.br' },
+    ]);
+    const mappings = interpretAnchors(document.anchors, [source]);
+    expect(mappings[0]?.status).toBe('not_found');
+    expect(mappings[0]?.selected).toBeNull();
+    const filled = fillInterpretedDocument(original, document, mappings, [source], { S: 0 });
+    const outputXml = new PizZip(await filled.blob.arrayBuffer()).file('word/document.xml')?.asText() ?? '';
+    expect(outputXml).toContain('[inserir dados para pagamento]');
+    expect(filled.metadata.emptyTags).toContain('[inserir dados para pagamento]');
   });
 
   it('reconhece equivalência sem precisar de marcador artificial', () => {
