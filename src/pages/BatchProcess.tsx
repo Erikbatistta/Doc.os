@@ -14,6 +14,8 @@ import { settingsStorage } from '../core/storage/settingsStorage';
 import { transformDatePart } from '../core/engine/docxFiller';
 import { hasCompleteMappingSet } from '../core/engine/mappingReadiness';
 import { selectPrimaryPersonColumn } from '../core/catalog/semanticDictionary';
+import { removeFieldHighlightsFromDocx } from '../core/export/docxHighlightCleaner';
+import { applyBatchHighlightPreference } from '../core/export/batchHighlightExport';
 import { DocumentPreview } from '../components/DocumentPreview';
 import { Header } from '../components/layout/Header';
 
@@ -44,6 +46,8 @@ export function BatchProcess({ initialTemplate }: { initialTemplate?: { file: Fi
   const [batch, setBatch] = useState<BatchResult | null>(null);
   const [filter, setFilter] = useState<ResultFilter>('all');
   const [inspected, setInspected] = useState<number | null>(null);
+  const [inspectedBlob, setInspectedBlob] = useState<Blob | null>(null);
+  const [keepOriginalHighlights, setKeepOriginalHighlights] = useState(false);
   const [historyId, setHistoryId] = useState<string | null>(null);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [busy, setBusy] = useState(false);
@@ -87,6 +91,34 @@ export function BatchProcess({ initialTemplate }: { initialTemplate?: { file: Fi
   const visibleMappings = mappings.filter((item) => mappingFilter === 'all' || mappingFilter === 'protected' && item.anchor.protectedFixed || mappingFilter === 'review' && !item.anchor.protectedFixed && (item.status === 'needs_confirmation' || item.status === 'not_found') || mappingFilter === 'automatic' && (item.status === 'auto_approved' || item.status === 'manual_confirmed'));
   const suggestedMappings = mappings.filter((item) => !item.anchor.protectedFixed && item.status === 'needs_confirmation' && !!item.selected);
 
+  useEffect(() => {
+    if (inspected === null || !batch || !doc || !document || !('file' in document)) { setInspectedBlob(null); return; }
+    const item = batch.items.find((candidate) => candidate.rowIndex === inspected);
+    if (!item?.docxBuffer) { setInspectedBlob(null); return; }
+    let cancelled = false;
+    void (async () => {
+      let buffer = item.docxBuffer!;
+      if (!keepOriginalHighlights && item.fileName.toLowerCase().endsWith('.docx')) {
+        buffer = removeFieldHighlightsFromDocx(await document.file.arrayBuffer(), buffer, doc.anchors);
+      }
+      if (!cancelled) setInspectedBlob(new Blob([buffer], { type: item.fileName.toLowerCase().endsWith('.docx') ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : item.fileName.endsWith('.rtf') ? 'application/rtf' : 'text/plain;charset=utf-8' }));
+    })().catch((cause) => { if (!cancelled) setError(cause instanceof Error ? cause.message : 'Falha ao preparar a prévia do registro.'); });
+    return () => { cancelled = true; };
+  }, [inspected, batch, document, doc, keepOriginalHighlights]);
+
+  async function buildExportBatch(preserveHighlights: boolean): Promise<BatchResult> {
+    if (!batch || !doc || !document || !('file' in document) || preserveHighlights) return batch!;
+    const originalBuffer = await document.file.arrayBuffer();
+    return applyBatchHighlightPreference(batch, originalBuffer, doc.anchors, false);
+  }
+
+  async function downloadBatchItem(item: BatchResult['items'][number]) {
+    if (!item.docxBuffer) return;
+    const exportBatch = await buildExportBatch(keepOriginalHighlights);
+    const buffer = exportBatch.items.find((candidate) => candidate.rowIndex === item.rowIndex)?.docxBuffer;
+    if (buffer) download(new Blob([buffer], { type: item.fileName.endsWith('.rtf') ? 'application/rtf' : item.fileName.endsWith('.txt') ? 'text/plain;charset=utf-8' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), item.fileName);
+  }
+
   function approveAllSuggestions() {
     setMappings((current) => current.map((item) => !item.anchor.protectedFixed && item.status === 'needs_confirmation' && item.selected ? confirmInterpretation(item, item.selected) : item));
     setMappingFilter('automatic');
@@ -124,7 +156,7 @@ export function BatchProcess({ initialTemplate }: { initialTemplate?: { file: Fi
   }
   async function runBatch() {
     if (!sheet || !doc || !spreadsheet || !('file' in spreadsheet) || !document || !('file' in document) || !activeSheet || !selectedRows.length || !hasCompleteMappingSet(doc.anchors, mappings)) return;
-    setBusy(true); setError(''); setBatch(null); setProgress({ done: 0, total: selectedRows.length });
+    setBusy(true); setError(''); setBatch(null); setInspectedBlob(null); setKeepOriginalHighlights(false); setProgress({ done: 0, total: selectedRows.length });
     try {
       const result = await processBatch({
         originalBuffer: await document.file.arrayBuffer(), document: doc, mappings, sheets: sheet.sheets,
@@ -140,19 +172,22 @@ export function BatchProcess({ initialTemplate }: { initialTemplate?: { file: Fi
   async function saveBatchToHistory() {
     if (!batch || !historyId) return;
     if (!window.confirm('Os documentos do lote e seus relatórios contêm dados da planilha. Guardar os resultados gerados neste navegador?')) return;
-    const artifacts = batch.items.filter((item) => item.docxBuffer && item.auditReport.valid).map((item) => {
-      const mimeType = item.fileName.endsWith('.rtf') ? 'application/rtf' : item.fileName.endsWith('.txt') ? 'text/plain;charset=utf-8' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-      return { historyId, kind: 'document' as const, fileName: item.fileName, mimeType, blob: new Blob([item.docxBuffer!], { type: mimeType }), auditReportText: formatAuditReportText(item.auditReport) };
-    });
-    if (!artifacts.length) { setError('Nenhum documento íntegro foi gerado para salvar.'); return; }
-    try { await localArchiveStorage.saveHistoryArtifacts(artifacts); setSavedInHistory(true); setError(''); }
-    catch (cause) { setError(cause instanceof Error ? `Nenhum resultado foi confirmado como salvo. ${cause.message}` : 'Não foi possível guardar os resultados do lote.'); }
+    try {
+      const exportBatch = await buildExportBatch(keepOriginalHighlights);
+      const artifacts = exportBatch.items.filter((item) => item.docxBuffer && item.auditReport.valid).map((item) => {
+        const mimeType = item.fileName.endsWith('.rtf') ? 'application/rtf' : item.fileName.endsWith('.txt') ? 'text/plain;charset=utf-8' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+        return { historyId, kind: 'document' as const, fileName: item.fileName, mimeType, blob: new Blob([item.docxBuffer!], { type: mimeType }), auditReportText: formatAuditReportText(item.auditReport) };
+      });
+      if (!artifacts.length) { setError('Nenhum documento íntegro foi gerado para salvar.'); return; }
+      await localArchiveStorage.saveHistoryArtifacts(artifacts); setSavedInHistory(true); setError('');
+    } catch (cause) { setError(cause instanceof Error ? `Nenhum resultado foi confirmado como salvo. ${cause.message}` : 'Não foi possível guardar os resultados do lote.'); }
   }
   async function saveZipToHistory() {
     if (!batch || !historyId) return;
     if (!window.confirm('O ZIP contém documentos com dados da planilha e o relatório do lote. Guardar o pacote neste navegador?')) return;
     try {
-      const blob = await buildBatchZip(batch, settingsStorage.get().includeAuditInBatchZip);
+      const exportBatch = await buildExportBatch(keepOriginalHighlights);
+      const blob = await buildBatchZip(exportBatch, settingsStorage.get().includeAuditInBatchZip);
       await localArchiveStorage.saveHistoryArtifact({ historyId, kind: 'batch_zip', fileName: 'DOC_OS_Pacote_Lote.zip', mimeType: 'application/zip', blob, auditReportText: batch.consolidatedReportText });
       setSavedInHistory(true); setError('');
     } catch (cause) { setError(cause instanceof Error ? `O ZIP não foi salvo. ${cause.message}` : 'Não foi possível guardar o ZIP.'); }
@@ -160,7 +195,8 @@ export function BatchProcess({ initialTemplate }: { initialTemplate?: { file: Fi
   async function exportZip() {
     if (!batch) return;
     try {
-      const zip = await buildBatchZip(batch, settingsStorage.get().includeAuditInBatchZip);
+      const exportBatch = await buildExportBatch(keepOriginalHighlights);
+      const zip = await buildBatchZip(exportBatch, settingsStorage.get().includeAuditInBatchZip);
       download(zip, 'DOC_OS_Pacote_Lote.zip');
       if (historyId) historyStorage.updateFormat(historyId, 'ZIP');
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Falha ao gerar o ZIP local.'); }
@@ -185,8 +221,8 @@ export function BatchProcess({ initialTemplate }: { initialTemplate?: { file: Fi
       <button className="primary-button" disabled={busy || !selectedRows.length || !mappingReady} onClick={() => void runBatch()}>{busy ? <LoaderCircle className="spin" size={15} /> : <CheckCircle2 size={15} />}Gerar {selectedRows.length} documento(s)</button>{busy && <div className="batch-progress"><progress value={progress.done} max={progress.total || 1} /><span>{progress.done} / {progress.total}</span></div>}
     </section>}
     {batch && <section className="batch-step"><div className="eyebrow cyan">PASSO 3 · AUDITORIA E EXPORTAÇÃO</div><div className="batch-summary"><article><span>Total gerado</span><strong>{batch.summary.total}</strong></article><article><span>Prontos</span><strong>{batch.summary.ready}</strong></article><article><span>Requerem revisão</span><strong>{batch.summary.needsReview}</strong></article><article><span>Erros</span><strong>{batch.summary.errors}</strong></article></div><div className="batch-results-tools"><div>{(['all', 'ready', 'needs_review'] as ResultFilter[]).map((value) => <button key={value} className={filter === value ? 'active' : ''} onClick={() => setFilter(value)}>{value === 'all' ? 'Todos' : value === 'ready' ? 'Prontos' : 'Requerem revisão'}</button>)}</div><button className="primary-button" onClick={() => void exportZip()}><FileArchive size={16} />Baixar Pacote Completo (.ZIP)</button><button className="secondary-button" disabled={savedInHistory} onClick={() => void saveBatchToHistory()}>{savedInHistory ? <CheckCircle2 size={15} /> : <Download size={15} />}{savedInHistory ? 'Salvo no Histórico' : 'Salvar documentos no Histórico'}</button><button className="secondary-button" onClick={() => void saveZipToHistory()}><FileArchive size={15} />Guardar ZIP no Histórico</button></div>
-      {batch.items.some((item) => !item.docxBuffer || !item.auditReport.valid) && <p className="batch-zip-exclusion">Registros com falha técnica serão excluídos do ZIP; os demais documentos permanecem disponíveis.</p>}<div className="batch-result-list">{visibleItems.map((item) => <article key={item.rowIndex} className={item.status}><div><strong>Registro {item.rowIndex + 1} · {item.fileName}</strong><span>{item.status === 'ready' ? 'Pronto sem pendências' : `Requer revisão · ${item.auditReport.emptyDocumentFields.filter((field) => !field.protectedFixed).length} campo(s) pendente(s) · ${item.auditReport.errors.length} erro(s)`}</span><details className="batch-item-audit"><summary>Ver auditoria · {item.auditReport.emptyDocumentFields.filter((field) => !field.protectedFixed).length} pendência(s) · {item.auditReport.warnings.length + item.auditReport.errors.length} alerta(s)</summary>{item.auditReport.emptyDocumentFields.filter((field) => !field.protectedFixed).map((field, index) => <small key={`${field.tag}-${index}`}>{field.tag}: {field.reason}{field.sourceColumn ? ` · ${field.sourceColumn}` : ''}</small>)}{item.auditReport.errors.map((issue, index) => <small className="batch-error-detail" key={`${issue.code}-${index}`}>Erro {issue.code}: {issue.message}</small>)}{item.auditReport.warnings.map((issue, index) => <small key={`${issue.code}-${index}`}>Alerta: {issue.message}</small>)}</details></div><div><button onClick={() => setInspected(item.rowIndex)}><FileText size={14} />Inspecionar</button>{item.docxBuffer && item.auditReport.valid && <button onClick={() => download(new Blob([item.docxBuffer!], { type: item.fileName.endsWith('.rtf') ? 'application/rtf' : item.fileName.endsWith('.txt') ? 'text/plain;charset=utf-8' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), item.fileName)}><Download size={14} />{item.fileName.endsWith('.docx') ? 'DOCX' : 'Baixar'}</button>}</div></article>)}</div>
-      {inspected !== null && batch && (() => { const item = batch.items.find((candidate) => candidate.rowIndex === inspected); if (!item?.docxBuffer) return null; const blob = new Blob([item.docxBuffer], { type: item.fileName.endsWith('.rtf') ? 'application/rtf' : item.fileName.endsWith('.txt') ? 'text/plain;charset=utf-8' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }); return <div className="batch-preview"><h3>Prévia · registro {inspected + 1}</h3>{item.fileName.endsWith('.docx') ? <DocumentPreview blob={blob} onReady={() => undefined} /> : <pre className="text-template-preview">{item.fileName.endsWith('.rtf') ? visibleRtf(new TextDecoder('windows-1252').decode(item.docxBuffer)) : new TextDecoder().decode(item.docxBuffer)}</pre>}</div>; })()}
+      {batch.items.some((item) => !item.docxBuffer || !item.auditReport.valid) && <p className="batch-zip-exclusion">Registros com falha técnica serão excluídos do ZIP; os demais documentos permanecem disponíveis.</p>}<label className="highlight-export-option"><input type="checkbox" checked={keepOriginalHighlights} onChange={(event) => setKeepOriginalHighlights(event.target.checked)} />Manter destaques originais do documento</label><div className="batch-result-list">{visibleItems.map((item) => <article key={item.rowIndex} className={item.status}><div><strong>Registro {item.rowIndex + 1} · {item.fileName}</strong><span>{item.status === 'ready' ? 'Pronto sem pendências' : `Requer revisão · ${item.auditReport.emptyDocumentFields.filter((field) => !field.protectedFixed).length} campo(s) pendente(s) · ${item.auditReport.errors.length} erro(s)`}</span><details className="batch-item-audit"><summary>Ver auditoria · {item.auditReport.emptyDocumentFields.filter((field) => !field.protectedFixed).length} pendência(s) · {item.auditReport.warnings.length + item.auditReport.errors.length} alerta(s)</summary>{item.auditReport.emptyDocumentFields.filter((field) => !field.protectedFixed).map((field, index) => <small key={`${field.tag}-${index}`}>{field.tag}: {field.reason}{field.sourceColumn ? ` · ${field.sourceColumn}` : ''}</small>)}{item.auditReport.errors.map((issue, index) => <small className="batch-error-detail" key={`${issue.code}-${index}`}>Erro {issue.code}: {issue.message}</small>)}{item.auditReport.warnings.map((issue, index) => <small key={`${issue.code}-${index}`}>Alerta: {issue.message}</small>)}</details></div><div><button onClick={() => setInspected(item.rowIndex)}><FileText size={14} />Inspecionar</button>{item.docxBuffer && item.auditReport.valid && <button onClick={() => void downloadBatchItem(item)}><Download size={14} />{item.fileName.endsWith('.docx') ? 'DOCX' : 'Baixar'}</button>}</div></article>)}</div>
+      {inspected !== null && batch && (() => { const item = batch.items.find((candidate) => candidate.rowIndex === inspected); if (!item?.docxBuffer || !inspectedBlob) return null; return <div className="batch-preview"><h3>Prévia · registro {inspected + 1}</h3>{item.fileName.endsWith('.docx') ? <DocumentPreview blob={inspectedBlob} onReady={() => undefined} /> : <pre className="text-template-preview">{item.fileName.endsWith('.rtf') ? visibleRtf(new TextDecoder('windows-1252').decode(item.docxBuffer)) : new TextDecoder().decode(item.docxBuffer)}</pre>}</div>; })()}
       <details className="batch-report"><summary>Relatório consolidado de auditoria (.txt)</summary><pre>{batch.consolidatedReportText}</pre><button className="secondary-button" onClick={() => download(new Blob([batch.consolidatedReportText], { type: 'text/plain;charset=utf-8' }), 'RELATORIO_AUDITORIA_LOTE.txt')}><Download size={14} />Baixar relatório</button></details>
     </section>}
     {error && <div className="error-box"><AlertCircle size={16} />{error}</div>}<div className="privacy-note"><LockKeyhole size={16} /><span>Processamento do lote e criação do ZIP locais no navegador.</span></div>

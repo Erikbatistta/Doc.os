@@ -11,6 +11,7 @@ import { mappingStorage } from '../core/storage/mappingStorage';
 import { createInterpretationAudit, formatAuditReportText } from '../core/audit/auditEngine';
 import { suggestOutputName } from '../core/export/fileName';
 import { exportRenderedDocumentPdf } from '../core/export/pdfExporter';
+import { buildDocxExportVariants, selectDocxExportVariant } from '../core/export/docxExportVariants';
 import { evaluateIndividualExport } from '../core/export/individualExportPolicy';
 import { historyStorage } from '../core/storage/historyStorage';
 import { settingsStorage } from '../core/storage/settingsStorage';
@@ -40,6 +41,9 @@ export function NewProcess({ initialSourceFile, initialTemplate }: { initialSour
   const [audit, setAudit] = useState<AuditReport | null>(null);
   const [expandedAuditCategories, setExpandedAuditCategories] = useState<Set<AuditCategoryKey>>(() => new Set());
   const [previewBlob, setPreviewBlob] = useState<Blob | null>(null);
+  const [highlightedPreviewBlob, setHighlightedPreviewBlob] = useState<Blob | null>(null);
+  const [cleanPreviewBlob, setCleanPreviewBlob] = useState<Blob | null>(null);
+  const [keepOriginalHighlights, setKeepOriginalHighlights] = useState(false);
   const [previewText, setPreviewText] = useState('');
   const [previewReady, setPreviewReady] = useState(false);
   const [outputName, setOutputName] = useState('');
@@ -85,7 +89,7 @@ export function NewProcess({ initialSourceFile, initialTemplate }: { initialSour
     } else { setMappings([]); setSelectedRows({}); }
   }, [spreadsheet, document, loaded]);
   useEffect(() => {
-    setAudit(null); setPreviewBlob(null); setPreviewText(''); setPreviewReady(false); setAcknowledged(false); setHistoryId(null); setOutputName('');
+    setAudit(null); setPreviewBlob(null); setHighlightedPreviewBlob(null); setCleanPreviewBlob(null); setPreviewText(''); setPreviewReady(false); setKeepOriginalHighlights(false); setAcknowledged(false); setHistoryId(null); setOutputName('');
   }, [spreadsheet, document, mappings, selectedRow, selectedRows]);
   useEffect(() => { if (audit) setExpandedAuditCategories(new Set()); }, [audit]);
 
@@ -187,8 +191,16 @@ export function NewProcess({ initialSourceFile, initialTemplate }: { initialSour
     try {
       const buffer = await document.file.arrayBuffer();
       const result = fillInterpretedDocument(buffer, doc, mappings, spreadsheet.result.sheets, selectedRows);
+      const variants = doc.fileFormat === 'docx'
+        ? await buildDocxExportVariants(buffer, result.blob, doc.anchors, keepOriginalHighlights)
+        : { highlighted: result.blob, clean: result.blob, selected: result.blob };
+      const highlightedBlob = variants.highlighted;
+      const cleanBlob = variants.clean;
+      setHighlightedPreviewBlob(highlightedBlob);
+      setCleanPreviewBlob(cleanBlob);
+      setPreviewBlob(variants.selected);
       const report = createInterpretationAudit({ fillResult: result, mappings, sheets: spreadsheet.result.sheets, selectedRows, document: doc });
-      setAudit(report); setPreviewBlob(result.blob);
+      setAudit(report);
       if (doc.fileFormat === 'txt') { setPreviewText(await result.blob.text()); setPreviewReady(true); }
       if (doc.fileFormat === 'rtf') { setPreviewText(visibleRtf(new TextDecoder('windows-1252').decode(await result.blob.arrayBuffer()))); setPreviewReady(true); }
       const identifierColumn = selectPrimaryPersonColumn(spreadsheet.result.sheets.find((item) => item.name === sheet.selectedSheet)?.columns ?? []);
@@ -301,7 +313,7 @@ export function NewProcess({ initialSourceFile, initialTemplate }: { initialSour
       {audit.emptyDocumentFields.some((field) => field.protectedFixed) && <p className="protected-audit-note">{audit.emptyDocumentFields.filter((field) => field.protectedFixed).length} campo(s) protegido(s) foram preservados sem alteração.</p>}
       {(audit.warnings.length > 0 || audit.errors.length > 0) && <details className="audit-technical-issues"><summary>Alertas e erros do processamento <span>{audit.warnings.length + audit.errors.length}</span></summary><div>{[...audit.warnings, ...audit.errors].map((issue, index) => <article className={`audit-message ${issue.severity === 'error' ? 'error' : ''}`} key={`${issue.code}-${index}`}><strong>{issue.severity === 'error' ? 'ERRO' : 'ALERTA'} · {issue.code}</strong><p>{issue.message}</p></article>)}</div></details>}
       {auditNeedsAcknowledgement && <label className="acknowledge"><input type="checkbox" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} />Estou ciente das pendências apontadas na auditoria</label>}
-      {previewBlob && <><label className="output-name">NOME DO ARQUIVO DE SAÍDA<input value={outputName} onChange={(e) => setOutputName(e.target.value)} /></label><div ref={exportRoot}>{doc?.fileFormat === 'txt' || doc?.fileFormat === 'rtf' ? <pre className="text-template-preview">{previewText}</pre> : <DocumentPreview blob={previewBlob} onReady={setPreviewReady} />}</div><div className="pdf-note"><AlertCircle size={15} /><span>O PDF será composto localmente a partir das páginas renderizadas nesta pré-visualização. É uma saída visual rasterizada e pode variar em relação ao Microsoft Word; o DOCX mantém o conteúdo editável original.</span></div><div className="export-actions"><button className="primary-button" disabled={!exportsAllowed || busy === 'pdf'} onClick={exportDocx}><Download size={15} />{outputExtension === 'docx' ? 'Baixar DOCX' : `Baixar ${outputExtension.toUpperCase()}`}</button><button className="secondary-button" disabled={!exportsAllowed || !previewReady || busy === 'pdf'} onClick={() => void exportPdf()}>{busy === 'pdf' ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />}Baixar PDF</button>{!previewReady && <small className="export-block-reason">A pré-visualização ainda não está pronta para gerar o PDF. O DOCX continua disponível quando a auditoria liberar.</small>}</div>{!exportsAllowed && exportGate && <div className="error-box export-block-reason" role="status"><AlertCircle size={16} /><span>{exportGate.reasons.join(' ')}</span></div>}</>}
+      {previewBlob && <><label className="output-name">NOME DO ARQUIVO DE SAÍDA<input value={outputName} onChange={(e) => setOutputName(e.target.value)} /></label>{doc?.fileFormat === 'docx' && <label className="highlight-export-option"><input type="checkbox" checked={keepOriginalHighlights} onChange={(event) => { const keep = event.target.checked; setKeepOriginalHighlights(keep); if (highlightedPreviewBlob && cleanPreviewBlob) setPreviewBlob(selectDocxExportVariant({ highlighted: highlightedPreviewBlob, clean: cleanPreviewBlob }, keep)); setPreviewReady(false); }} />Manter destaques originais do documento</label>}<div ref={exportRoot}>{doc?.fileFormat === 'txt' || doc?.fileFormat === 'rtf' ? <pre className="text-template-preview">{previewText}</pre> : <DocumentPreview blob={previewBlob} onReady={setPreviewReady} />}</div><div className="pdf-note"><AlertCircle size={15} /><span>O PDF será composto localmente a partir de todas as páginas da pré-visualização. É uma saída visual rasterizada e pode variar em relação ao Microsoft Word; o DOCX mantém o conteúdo editável original.</span></div><div className="export-actions"><button className="primary-button" disabled={!exportsAllowed || busy === 'pdf'} onClick={exportDocx}><Download size={15} />{outputExtension === 'docx' ? 'Baixar DOCX' : `Baixar ${outputExtension.toUpperCase()}`}</button><button className="secondary-button" disabled={!exportsAllowed || !previewReady || busy === 'pdf'} onClick={() => void exportPdf()}>{busy === 'pdf' ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />}Baixar PDF</button>{!previewReady && <small className="export-block-reason">A pré-visualização ainda não está pronta para gerar o PDF. O DOCX continua disponível quando a auditoria liberar.</small>}</div>{!exportsAllowed && exportGate && <div className="error-box export-block-reason" role="status"><AlertCircle size={16} /><span>{exportGate.reasons.join(' ')}</span></div>}</>}
       {previewBlob && <div className="optional-actions"><button className="secondary-button" onClick={() => void saveAsTemplate()}><Save size={15} />Salvar como modelo</button><button className="secondary-button" disabled={savedHistoryArtifact} onClick={() => void saveToHistory()}>{savedHistoryArtifact ? <CheckCircle2 size={15} /> : <Save size={15} />}{savedHistoryArtifact ? 'Salvo no Histórico' : 'Salvar documento no Histórico'}</button></div>}
       {audit && <div className="export-actions"><button className="secondary-button" disabled={auditNeedsAcknowledgement && !acknowledged || busy === 'pdf'} onClick={exportAudit}><FileText size={15} />Baixar Relatório de Auditoria (.txt)</button></div>}
     </section>}
