@@ -1,0 +1,190 @@
+import PizZip from 'pizzip';
+import { AnchorKind, DocumentAnchor, DocumentBlock, DocumentSection, ParsedDocumentField, ReaderError, StructuredDocument } from '../types';
+import { serviceContractProfile } from '../profiles/serviceContractProfile';
+import { normalizeSemanticText } from '../catalog/semanticDictionary';
+
+interface XmlRun { decodedStart: number; decodedEnd: number; xmlContentStart: number; xmlContentEnd: number; raw: string }
+const entityPattern = /&(amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);|[\s\S]/gi;
+function decodeEntity(value: string): string {
+  if (!value.startsWith('&')) return value;
+  const body = value.slice(1, -1);
+  if (body === 'amp') return '&'; if (body === 'lt') return '<'; if (body === 'gt') return '>';
+  if (body === 'quot') return '"'; if (body === 'apos') return "'";
+  const numeric = body.startsWith('#x') ? Number.parseInt(body.slice(2), 16) : Number.parseInt(body.slice(1), 10);
+  return Number.isFinite(numeric) ? String.fromCodePoint(numeric) : value;
+}
+function readParagraph(paragraphXml: string): { text: string; runs: XmlRun[] } {
+  const runs: XmlRun[] = [];
+  let text = '';
+  const textTag = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g;
+  for (const match of paragraphXml.matchAll(textTag)) {
+    const tagStart = match.index ?? 0;
+    const openEnd = paragraphXml.indexOf('>', tagStart) + 1;
+    const content = match[1];
+    const decodedStart = text.length;
+    for (const token of content.matchAll(entityPattern)) text += decodeEntity(token[0]);
+    runs.push({ decodedStart, decodedEnd: text.length, xmlContentStart: openEnd, xmlContentEnd: openEnd + content.length, raw: content });
+  }
+  return { text, runs };
+}
+
+function anchorsFor(text: string, xmlPart: string, paragraphIndex: number, section: DocumentSection): DocumentAnchor[] {
+  const protectedReason = section === 'witnesses' ? 'witness_block' : section === 'clauses' ? 'fixed_clause' : section === 'contracting_party' ? 'contracting_party' : undefined;
+  const anchors: DocumentAnchor[] = [];
+  const pattern = /\{\{\s*([^{}]+?)\s*\}\}|\[\[\s*([^\[\]]+?)\s*\]\]|\[(?!\[)([^\[\]]{1,100})\](?!\])|(?:\d{1,2}|_{2,})\s*\/\s*_{2,}\s*\/\s*_{2,}|_{2,}|\.{3,}/g;
+  for (const match of text.matchAll(pattern)) {
+    const start = match.index ?? 0;
+    const sourceText = match[0];
+    const kind: AnchorKind = match[1] !== undefined ? 'legacy_curly' : match[2] !== undefined ? 'legacy_square' : match[3] !== undefined ? 'bracket' : sourceText.includes('/') ? 'date_blank' : sourceText.startsWith('_') ? 'underscore' : 'dot_line';
+    const explicitLabel = match[1] ?? match[2] ?? match[3];
+    const label = (explicitLabel ?? inferNearbyLabel(text, start) ?? sourceText).trim();
+    anchors.push({ id: `${xmlPart}#p${paragraphIndex}#a${anchors.length}`, label, sourceText, kind, section, xmlPart, paragraphIndex, start, end: start + sourceText.length, insertion: false, protectedFixed: !!protectedReason, protectionReason: protectedReason });
+  }
+  if (!anchors.length) {
+    const emptyLabel = /\b(nome(?: completo)?|CPF|CNPJ|RG|CEP|telefone|celular|e-?mail|banco|ag[eê]ncia|conta|chave PIX|PIX|endereço|representante legal|contratado|prestador|local do evento|valor|data)\s*(?:n[ºo°.]?\s*)?[:\-]?\s*$/i.exec(text);
+    if (emptyLabel) {
+      const start = text.length;
+      const label = emptyLabel[1];
+      anchors.push({ id: `${xmlPart}#p${paragraphIndex}#a0`, label, sourceText: '', kind: 'empty_after_label', section, xmlPart, paragraphIndex, start, end: start, insertion: true, protectedFixed: !!protectedReason, protectionReason: protectedReason });
+    }
+  }
+  return anchors;
+}
+
+function inferNearbyLabel(text: string, start: number): string | null {
+  const prefix = text.slice(Math.max(0, start - 100), start);
+  const afterDelimiter = /(?:^|[;:\n])\s*([^;:\n]{1,70}?)\s*[:\-]\s*$/u.exec(prefix);
+  if (afterDelimiter?.[1]?.trim()) return afterDelimiter[1].trim();
+  const formal = /(?:nome(?: completo)?|CPF|CNPJ|RG|CEP|telefone|celular|e-?mail|banco|ag[eê]ncia|conta|chave PIX|PIX|endereço|representante legal|contratado|prestador|local do evento|valor(?: do serviço)?|data(?: do evento)?)\s*(?:n[ºo°.]?\s*)?$/i.exec(prefix);
+  return formal?.[0]?.trim() ?? null;
+}
+
+function protectedParts(text: string, anchors: readonly DocumentAnchor[]): Array<{ text: string; protected: true }> {
+  const result: Array<{ text: string; protected: true }> = [];
+  let cursor = 0;
+  for (const anchor of anchors) {
+    if (anchor.start > cursor) result.push({ text: text.slice(cursor, anchor.start), protected: true });
+    cursor = Math.max(cursor, anchor.end);
+  }
+  if (cursor < text.length) result.push({ text: text.slice(cursor), protected: true });
+  return result;
+}
+
+function inTable(xml: string, position: number): boolean {
+  const before = xml.slice(0, position);
+  return (before.match(/<w:tbl(?:\s|>)/g)?.length ?? 0) > (before.match(/<\/w:tbl>/g)?.length ?? 0);
+}
+
+export async function readDocx(file: File): Promise<StructuredDocument> {
+  if (!file.name.toLowerCase().endsWith('.docx')) throw new ReaderError('UNSUPPORTED_FILE', 'Formato não suportado. Selecione um .docx.');
+  if (!file.size) throw new ReaderError('EMPTY_FILE', 'O documento selecionado está vazio.');
+  try {
+    const zip = new PizZip(await file.arrayBuffer());
+    if (!zip.file('word/document.xml')) throw new ReaderError('CORRUPTED_FILE', 'O documento não contém word/document.xml válido.');
+    const paths = Object.keys(zip.files).filter((path) => /^word\/(?:document|header\d+|footer\d+|footnotes|endnotes)\.xml$/i.test(path));
+    const blocks: DocumentBlock[] = [];
+    const allAnchors: DocumentAnchor[] = [];
+    const allText: string[] = [];
+    for (const xmlPart of paths) {
+      const xml = zip.file(xmlPart)?.asText() ?? '';
+      const partType = /^word\/header/i.test(xmlPart) ? 'header' : /^word\/footer/i.test(xmlPart) ? 'footer' : 'paragraph';
+      let currentSection: DocumentSection = 'general';
+      let paragraphIndex = 0;
+      const paragraphPattern = /<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g;
+      for (const match of xml.matchAll(paragraphPattern)) {
+        const paragraphXml = match[0];
+        const parsed = readParagraph(paragraphXml);
+        const section: DocumentSection = serviceContractProfile.classifyText(parsed.text) ?? currentSection;
+        if (section !== 'general') currentSection = section;
+        const kind = partType === 'header' || partType === 'footer' ? partType : inTable(xml, match.index ?? 0) ? 'table_cell' : 'paragraph';
+        const standaloneTableLabel = kind === 'table_cell' && /^\s*(?:nome(?: completo)?|CPF|CNPJ|RG|CEP|telefone|celular|e-?mail|banco|ag[eê]ncia|conta|chave PIX|PIX|endereço|representante legal|contratado|prestador|local do evento|valor|data)\s*(?:n[ºo°.]?\s*)?:?\s*$/i.test(parsed.text);
+        let anchors = standaloneTableLabel ? [] : anchorsFor(parsed.text, xmlPart, paragraphIndex, section);
+        if (!anchors.length && !parsed.text.trim() && kind === 'table_cell') {
+          const previous = blocks[blocks.length - 1];
+          const priorLabel = previous?.xmlPart === xmlPart && previous.kind === 'table_cell'
+            ? /\b(nome(?: completo)?|CPF|CNPJ|RG|CEP|telefone|celular|e-?mail|banco|ag[eê]ncia|conta|chave PIX|PIX|endereço|representante legal|contratado|prestador|local do evento|valor|data)\s*(?:n[ºo°.]?\s*)?[:\-]?\s*$/i.exec(previous.text)
+            : null;
+          if (priorLabel) anchors = [{ id: `${xmlPart}#p${paragraphIndex}#a0`, label: priorLabel[1], sourceText: '', kind: 'empty_after_label', section, xmlPart, paragraphIndex, start: 0, end: 0, insertion: true, protectedFixed: section === 'witnesses' || section === 'clauses' || section === 'contracting_party', protectionReason: section === 'witnesses' ? 'witness_block' : section === 'clauses' ? 'fixed_clause' : section === 'contracting_party' ? 'contracting_party' : undefined }];
+        }
+        const block: DocumentBlock = { id: `${xmlPart}#p${paragraphIndex}`, xmlPart, paragraphIndex, kind, section, text: parsed.text, anchors, fixedText: protectedParts(parsed.text, anchors) };
+        blocks.push(block); allAnchors.push(...anchors);
+        if (parsed.text.trim()) allText.push(parsed.text);
+        paragraphIndex += 1;
+      }
+    }
+    const suppressed = new Set<string>();
+    for (let index = 0; index < blocks.length - 1; index += 1) {
+      const block = blocks[index];
+      const next = blocks[index + 1];
+      if (block.xmlPart === next.xmlPart && next.paragraphIndex === block.paragraphIndex + 1 && next.text.trim()) {
+        const labels = block.anchors.filter((anchor) => anchor.kind === 'empty_after_label');
+        if (labels.length) {
+          labels.forEach((anchor) => suppressed.add(anchor.id));
+          block.anchors = block.anchors.filter((anchor) => anchor.kind !== 'empty_after_label');
+          block.fixedText = protectedParts(block.text, block.anchors);
+        }
+      }
+    }
+    if (suppressed.size) for (let index = allAnchors.length - 1; index >= 0; index -= 1) if (suppressed.has(allAnchors[index].id)) allAnchors.splice(index, 1);
+    const repeatedGroups = new Map<string, string>();
+    for (const anchor of allAnchors) {
+      const normalizedLabel = normalizeSemanticText(anchor.label);
+      const samePartySignature = anchor.section === 'signatures' && normalizedLabel.includes('nome')
+        ? 'service_provider_signature' : anchor.section;
+      const scope = anchor.section === 'service_provider' && normalizedLabel.includes('nome') ? 'service_provider_signature' : samePartySignature;
+      const key = `${scope}::${normalizedLabel}`;
+      const groupId = repeatedGroups.get(key) ?? `group:${key}`;
+      repeatedGroups.set(key, groupId);
+      anchor.groupId = groupId;
+    }
+    const fieldsByText = new Map<string, ParsedDocumentField>();
+    for (const anchor of allAnchors) {
+      const key = anchor.sourceText || `[${anchor.label}]`;
+      const prior = fieldsByText.get(key);
+      if (prior) prior.occurrences += 1;
+      else fieldsByText.set(key, { marker: key, name: anchor.label, syntax: anchor.kind === 'legacy_curly' ? '{{}}' : '[[]]', occurrences: 1 });
+    }
+    return { fileName: file.name, text: allText.join('\n'), fields: [...fieldsByText.values()], blocks, anchors: allAnchors, fileFormat: 'docx' };
+  } catch (error) {
+    if (error instanceof ReaderError) throw error;
+    throw new ReaderError('CORRUPTED_FILE', 'Não foi possível inspecionar a estrutura XML do DOCX. Verifique se o arquivo está íntegro.');
+  }
+}
+
+export function xmlTextForAnchor(xml: string, paragraphIndex: number): { paragraphXml: string; paragraphStart: number } | null {
+  let index = 0;
+  const paragraphPattern = /<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g;
+  for (const match of xml.matchAll(paragraphPattern)) {
+    if (index === paragraphIndex) return { paragraphXml: match[0], paragraphStart: match.index ?? 0 };
+    index += 1;
+  }
+  return null;
+}
+
+export function locateTextRange(paragraphXml: string, start: number, end: number): Array<{ xmlStart: number; xmlEnd: number; textStart: number; textEnd: number }> {
+  const runs = readParagraph(paragraphXml).runs;
+  const result: Array<{ xmlStart: number; xmlEnd: number; textStart: number; textEnd: number }> = [];
+  for (const run of runs) {
+    const left = Math.max(start, run.decodedStart);
+    const right = Math.min(end, run.decodedEnd);
+    if (left < right || (start === end && start >= run.decodedStart && start <= run.decodedEnd)) {
+      const localStart = left - run.decodedStart;
+      const localEnd = right - run.decodedStart;
+      const rawStart = rawOffsetForDecoded(run.raw, localStart);
+      const rawEnd = rawOffsetForDecoded(run.raw, localEnd);
+      result.push({ xmlStart: run.xmlContentStart + rawStart, xmlEnd: run.xmlContentStart + rawEnd, textStart: left, textEnd: right });
+    }
+  }
+  return result;
+}
+
+function rawOffsetForDecoded(raw: string, decodedIndex: number): number {
+  if (decodedIndex <= 0) return 0;
+  let decoded = 0;
+  for (const token of raw.matchAll(entityPattern)) {
+    if (decoded >= decodedIndex) return token.index ?? raw.length;
+    decoded += decodeEntity(token[0]).length;
+    if (decoded >= decodedIndex) return (token.index ?? 0) + token[0].length;
+  }
+  return raw.length;
+}
