@@ -38,6 +38,12 @@ export const mappingStorage = {
     writeAll([...items.filter((item) => item.id !== mapping.id), mapping]);
     return mapping;
   },
+  importMany(inputs: Array<Omit<SavedMapping, 'id' | 'createdAt' | 'updatedAt'>>): SavedMapping[] {
+    const now = new Date().toISOString();
+    const imported = inputs.map((input) => ({ ...input, id: globalThis.crypto?.randomUUID?.() ?? `mapping-${Date.now()}-${Math.random().toString(36).slice(2)}`, createdAt: now, updatedAt: now }));
+    writeAll([...readAll(), ...imported]);
+    return imported;
+  },
   duplicate(id: string, name?: string): SavedMapping {
     const original = this.load(id);
     if (!original) throw new Error('O mapeamento selecionado não foi encontrado.');

@@ -25,9 +25,20 @@ export const historyStorage = {
   list(): HistoryEntry[] { return readAll().sort((a, b) => b.executedAt.localeCompare(a.executedAt)); },
   record(entry: Omit<HistoryEntry, 'id' | 'executedAt'>): HistoryEntry {
     const item: HistoryEntry = { ...entry, id: globalThis.crypto?.randomUUID?.() ?? `run-${Date.now()}`, executedAt: new Date().toISOString() };
-    writeAll([item, ...readAll()].slice(0, 250));
+    writeAll([item, ...readAll()]);
     return item;
   },
+  importAsNew(entry: HistoryEntry): HistoryEntry {
+    const item: HistoryEntry = { ...entry, id: globalThis.crypto?.randomUUID?.() ?? `run-${Date.now()}-${Math.random().toString(36).slice(2)}` };
+    writeAll([item, ...readAll()]);
+    return item;
+  },
+  importMany(entries: HistoryEntry[]): HistoryEntry[] {
+    const imported = entries.map((entry) => ({ ...entry, id: globalThis.crypto?.randomUUID?.() ?? `run-${Date.now()}-${Math.random().toString(36).slice(2)}` }));
+    writeAll([...imported, ...readAll()]);
+    return imported;
+  },
+  delete(id: string): void { writeAll(readAll().filter((item) => item.id !== id)); },
   updateFormat(id: string, format: 'DOCX' | 'PDF' | 'TXT' | 'RTF' | 'ZIP'): void {
     const entries = readAll();
     const entry = entries.find((item) => item.id === id);

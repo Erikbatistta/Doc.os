@@ -95,7 +95,7 @@ export interface AuditReport {
   checkedAt: string;
   filledFields: Array<{ tag: string; sourceColumn: string; value: string; occurrences: number }>;
   unusedSourceFields: Array<{ column: string; value: string }>;
-  emptyDocumentFields: Array<{ tag: string; sourceColumn: string | null; reason: 'unmapped' | 'empty_cell'; occurrences: number }>;
+  emptyDocumentFields: Array<{ tag: string; sourceColumn: string | null; reason: 'unmapped' | 'empty_cell'; occurrences: number; anchorId?: string; protectedFixed?: boolean }>;
   warnings: AuditIssue[];
   errors: AuditIssue[];
   interpretation?: {

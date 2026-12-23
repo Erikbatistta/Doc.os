@@ -132,6 +132,23 @@ function scoreCandidate(anchor: DocumentAnchor, sheet: SpreadsheetSheet, columnI
     const reason = directBankColumn ? 'Coluna única identificada explicitamente como dados bancários ou PIX.' : 'Coluna sem rótulo explícito de dados bancários ou PIX.';
     return { sheetName: sheet.name, columnId: column.id, column: column.sourceHeader, columnKey: column.header, score, evidences: [reason], rejectedReasons: directBankColumn ? [] : [reason] };
   }
+  if ((key === 'rg' || key === 'cpf') && anchor.section === 'service_provider') {
+    const directIdentityHeader = key === 'rg'
+      ? /^(?:rg|identidade|registro geral)(?: |$)/u.test(normalizedHeader)
+      : /^(?:cpf|cadastro de pessoa fisica)(?: |$)/u.test(normalizedHeader);
+    const belongsToAnotherParty = /contratante|empresa|representante|\brep\b|socio|responsavel|\bsede\b/u.test(normalizedHeader);
+    if (directIdentityHeader && !belongsToAnotherParty) {
+      return {
+        sheetName: sheet.name,
+        columnId: column.id,
+        column: column.sourceHeader,
+        columnKey: column.header,
+        score: 94,
+        evidences: [`Rótulo contextual ${key.toUpperCase()} corresponde diretamente ao cabeçalho da coluna no escopo do contratado.`],
+        rejectedReasons: [],
+      };
+    }
+  }
   const semantic = aliasScore(anchor.label, column.sourceHeader, key);
   const context = sectionFit(anchor, column.sourceHeader);
   const rawFormat = concept ? expectedProfileFit(column.profile, concept.expectedProfiles) : { score: 0, reason: 'O rótulo não corresponde a um conceito do catálogo semântico.' };
@@ -150,7 +167,8 @@ export function interpretAnchors(anchors: readonly DocumentAnchor[], sheets: rea
   const threshold = Math.min(95, Math.max(70, options.autoApprovalThreshold ?? 80));
   return anchors.map((anchor) => {
     const combinedContext = normalizeSemanticText(`${anchor.precedingLabel ?? ''} ${anchor.label}`);
-    const genericAnchorLabel = ['numero', 'n', 'nº', 'n°', 'valor', 'texto'].includes(normalizeSemanticText(anchor.label));
+    const normalizedAnchorLabel = normalizeSemanticText(anchor.label);
+    const genericAnchorLabel = ['numero', 'n', 'valor', 'texto'].includes(normalizedAnchorLabel) || /n[\u00ba\u00b0]/u.test(normalizedAnchorLabel);
     const contextualConcept = /\bcpf\b/.test(combinedContext) ? 'cpf'
       : /\b(rg|identidade|registro geral)\b/.test(combinedContext) ? 'rg'
         : /\b(e mail|email)\b/.test(combinedContext) ? 'email'
@@ -159,7 +177,10 @@ export function interpretAnchors(anchors: readonly DocumentAnchor[], sheets: rea
           : /dados bancarios|informacoes bancarias|conta bancaria|dados para pagamento/.test(combinedContext) ? 'dados_bancarios_pix'
               : /representante legal|nome do representante|representante da contratante/.test(combinedContext) ? 'representative_name'
               : /\b(prazo|dias uteis|data limite)\b/.test(combinedContext) ? 'prazo_dias' : null;
-    const concept = anchor.semanticKey ? semanticConcepts.find((item) => item.key === anchor.semanticKey) ?? null
+    const immediateIdentityConcept = genericAnchorLabel && (contextualConcept === 'cpf' || contextualConcept === 'rg')
+      ? contextualConcept : null;
+    const conceptKey = immediateIdentityConcept ?? anchor.semanticKey;
+    const concept = conceptKey ? semanticConcepts.find((item) => item.key === conceptKey) ?? null
       : (genericAnchorLabel ? null : resolveSemanticConcept(anchor.label)) ?? (contextualConcept ? semanticConcepts.find((item) => item.key === contextualConcept) ?? null : null);
     const all = sheets.flatMap((sheet) => sheet.columns.map((_, columnIndex) => scoreCandidate(anchor, sheet, columnIndex, concept)))
       .sort((a, b) => b.score - a.score || a.sheetName.localeCompare(b.sheetName) || a.column.localeCompare(b.column));

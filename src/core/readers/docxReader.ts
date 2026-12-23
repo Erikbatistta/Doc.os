@@ -67,11 +67,15 @@ function anchorsFor(text: string, xmlPart: string, paragraphIndex: number, secti
 
 function contextualSemanticKey(label: string, context: string): string | undefined {
   const normalizedContext = normalizeSemanticText(context);
+  // Explicit identity context immediately before an anchor wins over nearby
+  // payment wording in the same paragraph, regardless of the marker wording.
+  if (/\bcpf\b/u.test(normalizedContext)) return 'cpf';
+  if (/\b(rg|identidade|registro geral)\b/u.test(normalizedContext)) return 'rg';
   if (/\bchave pix\b|\bpix\b/u.test(normalizedContext)) return 'pix';
   if (/dados bancarios|informacoes bancarias|conta bancaria|chave pix|\bpix\b|dados para pagamento/u.test(normalizedContext)) return 'dados_bancarios_pix';
-  const normalizedLabel = normalizeSemanticText(label);
-  const genericLabel = ['numero', 'n', 'nº', 'n°', 'valor', 'texto'].includes(normalizedLabel);
-  const explicitConcept = genericLabel ? undefined : resolveSemanticConcept(label)?.key;
+  const lateNormalizedLabel = normalizeSemanticText(label);
+  const lateGenericLabel = ['numero', 'n', 'valor', 'texto'].includes(lateNormalizedLabel) || /n[\u00ba\u00b0]/u.test(lateNormalizedLabel);
+  const explicitConcept = lateGenericLabel ? undefined : resolveSemanticConcept(label)?.key;
   if (explicitConcept) return explicitConcept;
   const normalized = normalizeSemanticText(`${context} ${label}`);
   if (/\bcpf\b/u.test(normalized)) return 'cpf';

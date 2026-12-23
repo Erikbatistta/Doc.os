@@ -111,13 +111,13 @@ export function createInterpretationAudit(input: {
     if (mapping.status === 'needs_confirmation') {
       ambiguous.push({ anchorId: anchor.id, label: anchor.label, candidates: mapping.candidates.filter((item) => item.score >= 40) });
       unlocated.push({ anchorId: anchor.id, label: anchor.label, reason: 'unconfirmed' });
-      emptyDocumentFields.push({ tag: anchor.sourceText || `[${anchor.label}]`, sourceColumn: null, reason: 'unmapped', occurrences: 1 });
+      emptyDocumentFields.push({ tag: anchor.sourceText || `[${anchor.label}]`, sourceColumn: null, reason: 'unmapped', occurrences: 1, anchorId: anchor.id, protectedFixed: anchor.protectedFixed });
       issues.push({ code: 'AMBIGUOUS_MATCH', severity: 'warning', message: `A âncora “${anchor.label}” tem mais de uma correspondência plausível ou confiança insuficiente.` });
       continue;
     }
     if (mapping.status === 'not_found' || (!candidate && !mapping.sourceColumns?.length)) {
       unlocated.push({ anchorId: anchor.id, label: anchor.label, reason: 'not_found' });
-      emptyDocumentFields.push({ tag: anchor.sourceText || `[${anchor.label}]`, sourceColumn: null, reason: 'unmapped', occurrences: 1 });
+      emptyDocumentFields.push({ tag: anchor.sourceText || `[${anchor.label}]`, sourceColumn: null, reason: 'unmapped', occurrences: 1, anchorId: anchor.id, protectedFixed: anchor.protectedFixed });
       continue;
     }
     const parts = mapping.sourceColumns ?? (candidate ? [{ sheetName: candidate.sheetName, columnId: candidate.columnId, column: candidate.column, columnKey: candidate.columnKey }] : []);
@@ -151,7 +151,7 @@ export function createInterpretationAudit(input: {
     const rowIndex = parts.length ? input.selectedRows[parts[0].sheetName] ?? 0 : 0;
     const score = candidate?.score ?? mapping.score;
     foundData.push({ anchorId: anchor.id, label: anchor.label, sheetName: parts.map((part) => part.sheetName).join(', '), column: columnName, rowIndex, value, score, evidences: [mapping.decisionReason, ...(candidate?.evidences ?? []), ...(mapping.protectedAuthorized ? ['Campo protegido editado após autorização explícita.'] : [])] });
-    if (!value.length) emptyDocumentFields.push({ tag: anchor.sourceText || `[${anchor.label}]`, sourceColumn: columnName || null, reason: 'empty_cell', occurrences: 1 });
+    if (!value.length) emptyDocumentFields.push({ tag: anchor.sourceText || `[${anchor.label}]`, sourceColumn: columnName || null, reason: 'empty_cell', occurrences: 1, anchorId: anchor.id, protectedFixed: anchor.protectedFixed });
     else filledFields.push({ tag: anchor.sourceText || `[${anchor.label}]`, sourceColumn: columnName, value, occurrences: 1 });
     if (input.fillResult && !input.fillResult.metadata.anchorSources?.some((item) => item.anchorId === anchor.id && (item.sourceSheet === candidate?.sheetName || item.sourceColumn === columnName))) {
       errors.push({ code: 'ANCHOR_FILL_DIVERGENCE', severity: 'error', message: `A âncora ${anchor.label} foi aprovada, mas não consta no resultado do motor.` });

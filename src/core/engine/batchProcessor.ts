@@ -58,7 +58,23 @@ export async function processBatch(input: BatchProcessorInput): Promise<BatchRes
       const fillResult = fillInterpretedDocument(input.originalBuffer.slice(0), input.document, input.mappings, input.sheets, selectedRows);
       const auditReport = createInterpretationAudit({ fillResult, mappings: input.mappings, sheets: input.sheets, selectedRows, document: input.document });
       const docxBuffer = await fillResult.blob.arrayBuffer();
-      const status = auditReport.valid && auditReport.emptyDocumentFields.length === 0 && auditReport.warnings.length === 0 ? 'ready' : 'needs_review';
+      const editableEmpty = auditReport.emptyDocumentFields.some((field) => !field.protectedFixed);
+      const unresolvedConflict = (auditReport.interpretation?.conflicts ?? []).some((conflict) => {
+        const mapping = input.mappings.find((item) => item.anchor.id === conflict.anchorId);
+        return !mapping || mapping.status !== 'manual_confirmed' || !mapping.selected;
+      });
+      const relevantWarning = auditReport.warnings.some((warning) => {
+        if (warning.code === 'PROTECTED_FIELD_AUTHORIZED') return false;
+        if (warning.code === 'CONFLICTING_SOURCE_VALUES' && !unresolvedConflict) return false;
+        if (warning.code === 'AMBIGUOUS_MATCH') {
+          const protectedOnly = input.mappings.some((mapping) => mapping.anchor.protectedFixed
+            && warning.message.includes(`“${mapping.anchor.label}”`)
+            && input.mappings.filter((candidate) => candidate.anchor.label === mapping.anchor.label).every((candidate) => candidate.anchor.protectedFixed));
+          if (protectedOnly) return false;
+        }
+        return true;
+      });
+      const status = auditReport.valid && auditReport.errors.length === 0 && !editableEmpty && !unresolvedConflict && !relevantWarning ? 'ready' : 'needs_review';
       items.push({ rowIndex, fileName, docxBuffer, auditReport, status });
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Falha ao preencher o documento.';
@@ -79,7 +95,7 @@ export async function processBatch(input: BatchProcessorInput): Promise<BatchRes
 
 export async function buildBatchZip(batchResult: BatchResult, includeAuditReport: boolean): Promise<Blob> {
   const zip = new JSZip();
-  for (const item of batchResult.items) if (item.docxBuffer) zip.file(item.fileName, item.docxBuffer);
+  for (const item of batchResult.items) if (item.docxBuffer && item.auditReport.valid) zip.file(item.fileName, item.docxBuffer);
   if (includeAuditReport) zip.file('RELATORIO_AUDITORIA_LOTE.txt', batchResult.consolidatedReportText);
   return zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import PizZip from 'pizzip';
-import { processBatch } from '../engine/batchProcessor';
+import JSZip from 'jszip';
+import { buildBatchZip, processBatch } from '../engine/batchProcessor';
 import { SpreadsheetSheet, StructuredDocument } from '../types';
 import { selectPrimaryPersonColumn } from '../catalog/semanticDictionary';
 
@@ -40,5 +41,20 @@ describe('batchProcessor', () => {
     expect(result.items[0]?.status).toBe('needs_review');
     expect(result.items[0]?.auditReport.emptyDocumentFields[0]?.tag).toBe('{{CPF}}');
     expect(result.consolidatedReportText).toContain('REGISTRO 1');
+  });
+  it('ignores intentionally protected empty fields when assigning batch review status', async () => {
+    const source = sourceSheet(['Pessoa A']); const input = template(true);
+    const protectedAnchor = { ...input.document.anchors[0]!, protectedFixed: true, protectionReason: 'contracting_party' as const };
+    const result = await processBatch({ originalBuffer: input.buffer, document: { ...input.document, anchors: [protectedAnchor] }, mappings: [{ anchor: protectedAnchor, semanticKey: 'cpf', status: 'not_found', score: 0, selected: null, candidates: [], rejectedCandidates: [], decisionReason: 'Preserved.' }], sheets: [source], selectedSheet: 'People', rowIndices: [0], identifierColumn: 'Nome' });
+    expect(result.items[0]?.auditReport.emptyDocumentFields[0]?.protectedFixed).toBe(true);
+    expect(result.items[0]?.status).toBe('ready');
+  });
+  it('não inclui no ZIP documento cujo relatório marca falha de integridade', async () => {
+    const source = sourceSheet(['Pessoa A']); const input = template(false);
+    const result = await processBatch({ originalBuffer: input.buffer, document: input.document, mappings: [], sheets: [source], selectedSheet: 'People', rowIndices: [0], identifierColumn: 'Nome' });
+    result.items[0]!.auditReport.valid = false;
+    const zip = await buildBatchZip(result, false);
+    const archive = await JSZip.loadAsync(await zip.arrayBuffer());
+    expect(Object.keys(archive.files).filter((name) => name.endsWith('.docx'))).toHaveLength(0);
   });
 });

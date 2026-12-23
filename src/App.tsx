@@ -21,6 +21,7 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [scannerFile, setScannerFile] = useState<File | null>(null);
+  const [selectedTemplate, setSelectedTemplate] = useState<{ file: File; mappingId?: string; requestId: number } | null>(null);
 
   const navigate = useCallback((nextPage: Page) => {
     if (pageRef.current !== nextPage) previousPages.current.push(pageRef.current);
@@ -58,12 +59,12 @@ export default function App() {
       <main className="main-content"><Suspense fallback={<div className="page-loading">Carregando módulo local...</div>}>
         {visitedPages.map((visitedPage) => <div key={visitedPage} className="page-container" hidden={page !== visitedPage}>
           {visitedPage === 'dashboard' ? <Dashboard onStart={() => navigate('process')} onBatch={() => navigate('batch')} />
-            : visitedPage === 'library' ? <Library />
+            : visitedPage === 'library' ? <Library onUseTemplate={(file, mappingId, mode) => { setSelectedTemplate({ file, mappingId, requestId: Date.now() }); navigate(mode); }} />
               : visitedPage === 'history' ? <History />
-                : visitedPage === 'batch' ? <BatchProcess />
+                : visitedPage === 'batch' ? <BatchProcess initialTemplate={selectedTemplate} />
                   : visitedPage === 'scanner' ? <Scanner onUseText={(file) => { setScannerFile(file); navigate('process'); }} />
                     : visitedPage === 'settings' ? <Settings />
-                      : <NewProcess initialSourceFile={scannerFile} />}
+                      : <NewProcess initialSourceFile={scannerFile} initialTemplate={selectedTemplate} />}
         </div>)}
       </Suspense></main>
       <nav className="mobile-quick-bar" aria-label="Acesso rápido">
