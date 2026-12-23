@@ -49,7 +49,7 @@ export interface DocumentAnchor {
   end: number;
   insertion: boolean;
   protectedFixed: boolean;
-  protectionReason?: 'fixed_clause' | 'witness_block' | 'existing_fixed_value' | 'contracting_party';
+  protectionReason?: 'fixed_clause' | 'witness_block' | 'existing_fixed_value' | 'contracting_party' | 'representative';
   groupId?: string;
 }
 export interface DocumentBlock {

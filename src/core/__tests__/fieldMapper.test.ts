@@ -46,6 +46,147 @@ describe('fieldMapper determinístico', () => {
     expect(document.blocks.find((item) => item.text === 'TESTEMUNHAS:')?.section).toBe('witnesses');
   });
 
+  it('isola o rótulo imediato e vincula RG, CPF e e-mail a conceitos e valores distintos', async () => {
+    const zip = new PizZip();
+    const text = 'Profissão [profissão], portador(a) da Cédula de Identidade RG nº [número]; inscrito(a) no CPF/MF sob o nº [número]; e-mail: [número]';
+    zip.file('word/document.xml', `<w:document xmlns:w="urn:w"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`);
+    const document = await readDocx(new File([zip.generate({ type: 'uint8array' })], 'labels.docx'));
+    const generic = document.anchors.filter((item) => item.label === 'número');
+    expect(generic).toHaveLength(3);
+    expect(generic.map((item) => item.semanticKey)).toEqual(['rg', 'cpf', 'email']);
+    expect(generic[0]?.precedingLabel).not.toContain('[profissão]');
+    expect(new Set(generic.map((item) => item.groupId)).size).toBe(3);
+    const source = sheet([
+      { header: 'RG', profile: 'rg', value: 'MG-12.345.678' },
+      { header: 'CPF', profile: 'cpf', value: '529.982.247-25' },
+      { header: 'E-mail', profile: 'email', value: 'pessoa@exemplo.com' },
+    ]);
+    const mappings = interpretAnchors(generic, [source]);
+    expect(mappings.map((item) => item.selected?.column)).toEqual(['RG', 'CPF', 'E-mail']);
+    expect(mappings.map((item) => source.rows[0]?.[item.selected?.columnKey ?? ''])).toEqual(['MG-12.345.678', '529.982.247-25', 'pessoa@exemplo.com']);
+  });
+
+  it('bloqueia dados genéricos entre representante e contratado e exige mesmo conceito', () => {
+    const representativeCpf = { ...anchor('CPF', 'representative'), precedingLabel: 'CPF do representante' };
+    const representativeNationality = { ...anchor('nacionalidade', 'representative'), precedingLabel: 'Representante legal, nacionalidade' };
+    const source = sheet([
+      { header: 'CPF', profile: 'cpf', value: '529.982.247-25' },
+      { header: 'CPF_Rep', profile: 'cpf', value: '111.444.777-35' },
+      { header: 'Nacionalidade', profile: 'text', value: 'Brasileira' },
+      { header: 'Representante_Legal', profile: 'name', value: 'Nome Responsável' },
+    ]);
+    const mappings = interpretAnchors([representativeCpf, representativeNationality], [source]);
+    expect(mappings[0]?.selected?.column).toBe('CPF_Rep');
+    expect(mappings[1]?.selected).toBeNull();
+  });
+
+  it('interpreta preâmbulo completo fragmentado entre runs sem cruzar partes ou endereços', async () => {
+    const chunks = [
+      'CONTRATANTE: Empresa Alfa, com sede na [Endereço da Sede], neste ato representada por seu representante legal [Nome do Representante], RG nº [número], inscrito(a) no CPF/MF sob o nº [número]. ',
+      'CONTRATADO(A): [Nome Completo], RG nº [número], inscrito(a) no CPF/MF sob o nº [número], residente no endereço [Endereço completo].',
+    ];
+    const zip = new PizZip();
+    zip.file('word/document.xml', `<w:document xmlns:w="urn:w"><w:body><w:p>${chunks.flatMap((chunk) => chunk.match(/.{1,27}/gu) ?? []).map((part) => `<w:r><w:t>${part}</w:t></w:r>`).join('')}</w:p></w:body></w:document>`);
+    const document = await readDocx(new File([zip.generate({ type: 'uint8array' })], 'full-parties.docx'));
+    const source = sheet([
+      { header: 'Representante_Legal', profile: 'name', value: 'Ana Representante' },
+      { header: 'RG_Rep', profile: 'rg', value: 'MG-REP-123' },
+      { header: 'CPF_Rep', profile: 'cpf', value: '529.982.247-25' },
+      { header: 'RG', profile: 'rg', value: 'SP-CONTR-456' },
+      { header: 'CPF', profile: 'cpf', value: '111.444.777-35' },
+      { header: 'Endereco_Sede', profile: 'address', value: 'Av. Empresarial, 900, Araxá/MG' },
+      { header: 'Logradouro', profile: 'address', value: 'Rua Residencial' },
+      { header: 'Numero', profile: 'number', value: '240' },
+      { header: 'Complemento', profile: 'text', value: 'Apto 12' },
+      { header: 'Bairro', profile: 'text', value: 'Centro' },
+      { header: 'Cidade_UF', profile: 'text', value: 'Araxá/MG' },
+      { header: 'CEP', profile: 'cep', value: '38183-000' },
+    ]);
+    const mappings = interpretAnchors(document.anchors, [source]);
+    const find = (label: string, section: DocumentAnchor['section']) => mappings.find((item) => item.anchor.label.toLowerCase() === label.toLowerCase() && item.anchor.section === section);
+    const representativeName = find('Nome do Representante', 'representative');
+    expect(representativeName?.anchor.protectedFixed).toBe(true);
+    expect(representativeName?.candidates[0]?.column).toBe('Representante_Legal');
+    const companyAddress = find('Endereço da Sede', 'contracting_party');
+    expect(companyAddress?.anchor.protectedFixed).toBe(true);
+    expect(companyAddress?.candidates[0]?.column).toBe('Endereco_Sede');
+    expect(companyAddress?.candidates[0]?.score).toBeGreaterThanOrEqual(80);
+    const repIds = mappings.filter((item) => item.anchor.label === 'número' && item.anchor.section === 'representative');
+    const contractorIds = mappings.filter((item) => item.anchor.label === 'número' && item.anchor.section === 'service_provider');
+    expect(repIds.map((item) => item.anchor.semanticKey)).toEqual(['rg', 'cpf']);
+    expect(repIds.every((item) => item.anchor.protectedFixed)).toBe(true);
+    expect(repIds.map((item) => item.candidates[0]?.column)).toEqual(['RG_Rep', 'CPF_Rep']);
+    expect(contractorIds.map((item) => item.semanticKey)).toEqual(['rg', 'cpf']);
+    expect(contractorIds.map((item) => item.selected?.column)).toEqual(['RG', 'CPF']);
+    expect(contractorIds.every((item) => item.selected?.column !== 'Numero')).toBe(true);
+    const residential = find('Endereço completo', 'service_provider');
+    expect(residential?.selected).toBeNull();
+    expect(residential?.sourceColumns?.map((part) => part.column)).toEqual(['Logradouro', 'Numero', 'Complemento', 'Bairro', 'Cidade_UF', 'CEP']);
+    expect(residential?.sourceColumns?.some((part) => part.column === 'Endereco_Sede')).toBe(false);
+  });
+
+  it('separa blocos no w:br, protege Contratante e Representante e preenche Contratado com endereço e dados bancários', async () => {
+    const xml = '<w:document xmlns:w="urn:w"><w:body><w:p>'
+      + '<w:r><w:t>CONTRATANTE: Empresa Alfa, com sede na [Endereço da Sede], representada por [Nome do Representante], RG nº [número], CPF/MF sob o nº [número].</w:t></w:r>'
+      + '<w:r><w:br/></w:r>'
+      + '<w:r><w:t>CONTRATADO(A): [Nome Completo], RG nº [número], inscrito(a) no CPF/MF sob o nº [número], residente no endereço [Endereço completo], dados bancários / chave PIX: [inserir dados para pagamento].</w:t></w:r>'
+      + '</w:p></w:body></w:document>';
+    const zip = new PizZip(); zip.file('word/document.xml', xml);
+    const original = zip.generate({ type: 'arraybuffer' });
+    const document = await readDocx(new File([original], 'soft-break.docx'));
+    expect(document.anchors.map((item) => item.section)).toEqual([
+      'contracting_party', 'representative', 'representative', 'representative',
+      'service_provider', 'service_provider', 'service_provider', 'service_provider', 'service_provider',
+    ]);
+    expect(document.anchors.slice(0, 4).every((item) => item.protectedFixed)).toBe(true);
+    const source = sheet([
+      { header: 'Endereco_Sede', profile: 'address', value: 'Rua Empresarial, 900' },
+      { header: 'Nome_Representante', profile: 'name', value: 'Ana Representante' },
+      { header: 'RG_Rep', profile: 'rg', value: 'MG-REP-123' },
+      { header: 'CPF_Rep', profile: 'cpf', value: '529.982.247-25' },
+      { header: 'Nome_Completo', profile: 'name', value: 'Lucas Prestador' },
+      { header: 'RG', profile: 'rg', value: 'SP-456789' },
+      { header: 'CPF', profile: 'cpf', value: '111.444.777-35' },
+      { header: 'Logradouro', profile: 'address', value: 'Rua das Acácias' },
+      { header: 'Numero', profile: 'number', value: '240' },
+      { header: 'Complemento', profile: 'text', value: 'Apto 12' },
+      { header: 'Bairro', profile: 'text', value: 'Centro' },
+      { header: 'Cidade_UF', profile: 'text', value: 'Araxá/MG' },
+      { header: 'CEP', profile: 'cep', value: '38183-000' },
+      { header: 'Banco', profile: 'text', value: 'Nubank (260)' },
+      { header: 'Agencia', profile: 'bank_branch', value: '0001' },
+      { header: 'Conta', profile: 'bank_account', value: '9876543-2' },
+      { header: 'Tipo_Conta', profile: 'text', value: 'Corrente' },
+      { header: 'Chave_PIX', profile: 'pix', value: '123.456.789-00' },
+    ]);
+    const mappings = interpretAnchors(document.anchors, [source]);
+    const representativeName = mappings.find((item) => item.anchor.label === 'Nome do Representante');
+    expect(representativeName?.anchor.protectedFixed).toBe(true);
+    expect(representativeName?.candidates[0]?.column).toBe('Nome_Representante');
+    const contractorNumbers = mappings.filter((item) => item.anchor.label === 'número' && item.anchor.section === 'service_provider');
+    expect(contractorNumbers.map((item) => item.semanticKey)).toEqual(['rg', 'cpf']);
+    expect(contractorNumbers.map((item) => item.selected?.column)).toEqual(['RG', 'CPF']);
+    expect(contractorNumbers.every((item) => item.score >= 92)).toBe(true);
+    expect(contractorNumbers.map((item) => item.candidates.find((candidate) => candidate.column === 'Numero')?.score)).toEqual([0, 0]);
+    expect(contractorNumbers.every((item) => item.selected?.column !== 'Numero')).toBe(true);
+    const address = mappings.find((item) => item.anchor.label === 'Endereço completo');
+    const bank = mappings.find((item) => item.anchor.label === 'inserir dados para pagamento');
+    expect(address?.sourceColumns?.map((part) => part.column)).toEqual(['Logradouro', 'Numero', 'Complemento', 'Bairro', 'Cidade_UF', 'CEP']);
+    expect(bank?.status).toBe('auto_approved');
+    expect(bank?.score).toBeGreaterThanOrEqual(88);
+    expect(bank?.sourceColumns?.map((part) => part.column)).toEqual(['Banco', 'Agencia', 'Conta', 'Tipo_Conta', 'Chave_PIX']);
+    const filled = fillInterpretedDocument(original, document, mappings, [source], { S: 0 });
+    const outputZip = new PizZip(await filled.blob.arrayBuffer());
+    const outputXml = outputZip.file('word/document.xml')?.asText() ?? '';
+    expect(outputXml).toContain('[Endereço da Sede]');
+    expect(outputXml).toContain('[Nome do Representante]');
+    expect(outputXml).toContain('[número]');
+    expect(outputXml).toContain('SP-456789');
+    expect(outputXml).toContain('111.444.777-35');
+    expect(outputXml).toContain('Rua das Acácias, 240, Apto 12, Centro, Araxá/MG, 38183-000');
+    expect(outputXml).toContain('Nubank (260) | Ag: 0001 | Cc: 9876543-2 | Tipo: Corrente | PIX: 123.456.789-00');
+  });
+
   it('reconhece equivalência sem precisar de marcador artificial', () => {
     const result = interpretAnchors([anchor('CPF')], [sheet([{ header: 'CPF', profile: 'cpf', value: '529.982.247-25' }])]);
     expect(result[0]?.status).toBe('auto_approved');
@@ -56,6 +197,12 @@ describe('fieldMapper determinístico', () => {
     const result = interpretAnchors([anchor('CPF', 'service_provider')], [sheet([{ header: 'CPF', profile: 'cpf', value: '529.982.247-25' }])]);
     expect(result[0]?.status).toBe('auto_approved');
     expect(result[0]?.score).toBeGreaterThanOrEqual(88);
+  });
+
+  it('reconhece títulos determinísticos de partes equivalentes', () => {
+    expect(serviceContractProfile.classifyText('LOCATÁRIO: [Nome]')).toBe('service_provider');
+    expect(serviceContractProfile.classifyText('COMPRADOR: [Nome]')).toBe('service_provider');
+    expect(serviceContractProfile.classifyText('OUTORGADO: [Nome]')).toBe('service_provider');
   });
 
   it('keeps the best uncertain candidate selected until explicit confirmation', () => {

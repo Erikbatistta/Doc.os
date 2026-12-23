@@ -1,4 +1,4 @@
-import{c as x,r as o,j as e,F as d}from"./index-BBTwBrSL.js";import{H as h}from"./Header-DxTOL5-p.js";import{m as t}from"./mappingStorage-DZbgt1rJ.js";import{T as j}from"./trash-2-vSNf-mlO.js";import"./scan-pdf-builder-BAvTsZBl.js";import"./jspdf-export-Bh6oFYjZ.js";/**
+import{c as x,r as o,j as e,F as d}from"./index-B363_H8E.js";import{H as h}from"./Header-Dfj6QHYf.js";import{m as t}from"./mappingStorage-DZbgt1rJ.js";import{T as j}from"./trash-2-1IVTxD-C.js";import"./scan-pdf-builder-BAvTsZBl.js";import"./jspdf-export-Bh6oFYjZ.js";/**
  * @license lucide-react v0.468.0 - ISC
  *
  * This source code is licensed under the ISC license.

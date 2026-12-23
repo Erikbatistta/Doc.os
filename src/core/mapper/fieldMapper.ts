@@ -56,7 +56,8 @@ export function hasMappingMismatch(
 function aliasScore(anchorLabel: string, sourceHeader: string, semanticKey: string | null): number {
   const anchor = normalizeSemanticText(anchorLabel);
   const header = normalizeSemanticText(sourceHeader);
-  if (anchor && anchor === header) return 50;
+  const genericAnchor = ['numero', 'n', 'nº', 'n°', 'valor', 'texto'].includes(anchor);
+  if (anchor && anchor === header && (!semanticKey || !genericAnchor)) return 50;
   if (!semanticKey) return 0;
   const concept = semanticConcepts.find((entry) => entry.key === semanticKey);
   if (!concept) return 0;
@@ -82,7 +83,7 @@ function expectedProfileFit(profile: ValueProfile, expected: readonly ValueProfi
 function sectionFit(anchor: DocumentAnchor, sourceHeader: string): { score: number; reason: string } {
   const header = normalizeSemanticText(sourceHeader);
   const sectionTerms: Partial<Record<DocumentAnchor['section'], string[]>> = {
-    contracting_party: ['contratante', 'empresa', 'juridico', 'cnpj'],
+    contracting_party: ['contratante', 'empresa', 'juridico', 'cnpj', 'sede'],
     representative: ['representante', 'socio', 'responsavel', 'rep'],
     service_provider: ['contratado', 'prestador', 'freelancer', 'profissional'],
     address_contacts: ['endereco', 'telefone', 'contato', 'email', 'cep'],
@@ -92,7 +93,7 @@ function sectionFit(anchor: DocumentAnchor, sourceHeader: string): { score: numb
     signatures: ['assinatura', 'testemunha'],
   };
   const positives = sectionTerms[anchor.section] ?? [];
-  const wrongParty = (anchor.section === 'contracting_party' && /contratad|prestador|representante|\brep\b|\bsede\b/.test(header))
+  const wrongParty = (anchor.section === 'contracting_party' && /contratad|prestador|representante|\brep\b/.test(header))
     || (anchor.section === 'service_provider' && /contratante|empresa|representante|\brep\b|socio|responsavel|\bsede\b/.test(header))
     || (anchor.section === 'representative' && /contratad|prestador|contratante|empresa|\bsede\b/.test(header));
   if (wrongParty) return { score: -35, reason: `Cabeçalho conflita com a parte identificada na seção ${anchor.section}.` };
@@ -107,6 +108,19 @@ function scoreCandidate(anchor: DocumentAnchor, sheet: SpreadsheetSheet, columnI
   const column = sheet.columns[columnIndex];
   const concept = resolvedConcept;
   const key = concept?.key ?? null;
+  const normalizedHeader = normalizeSemanticText(column.sourceHeader);
+  if (anchor.section === 'contracting_party' || anchor.section === 'representative') {
+    const marker = anchor.section === 'representative'
+      ? /\b(rep|representante|socio|responsavel)\b/u.test(normalizedHeader)
+      : /\b(contratante|empresa|sede|juridico|cnpj)\b/u.test(normalizedHeader);
+    const semanticMatch = !!concept && aliasScore(anchor.label, column.sourceHeader, key) >= 45;
+    if (!marker || !semanticMatch) {
+      const reason = !marker
+        ? `A coluna não identifica explicitamente ${anchor.section === 'representative' ? 'representante' : 'contratante/empresa/sede'}.`
+        : 'A coluna pertence à parte correta, mas não corresponde ao mesmo conceito semântico.';
+      return { sheetName: sheet.name, columnId: column.id, column: column.sourceHeader, columnKey: column.header, score: 0, evidences: [reason], rejectedReasons: [reason] };
+    }
+  }
   const semantic = aliasScore(anchor.label, column.sourceHeader, key);
   const context = sectionFit(anchor, column.sourceHeader);
   const rawFormat = concept ? expectedProfileFit(column.profile, concept.expectedProfiles) : { score: 0, reason: 'O rótulo não corresponde a um conceito do catálogo semântico.' };
@@ -125,14 +139,15 @@ export function interpretAnchors(anchors: readonly DocumentAnchor[], sheets: rea
   const threshold = Math.min(95, Math.max(70, options.autoApprovalThreshold ?? 80));
   return anchors.map((anchor) => {
     const combinedContext = normalizeSemanticText(`${anchor.precedingLabel ?? ''} ${anchor.label}`);
+    const genericAnchorLabel = ['numero', 'n', 'nº', 'n°', 'valor', 'texto'].includes(normalizeSemanticText(anchor.label));
     const contextualConcept = /\bcpf\b/.test(combinedContext) ? 'cpf'
       : /\b(rg|identidade|registro geral)\b/.test(combinedContext) ? 'rg'
-        : /\b(telefone|celular|whatsapp)\b/.test(combinedContext) ? 'phone'
-          : /\b(e mail|email)\b/.test(combinedContext) ? 'email'
-            : /representante legal/.test(combinedContext) ? 'representative_name'
+        : /\b(e mail|email)\b/.test(combinedContext) ? 'email'
+          : /\b(telefone|celular|whatsapp)\b/.test(combinedContext) ? 'phone'
+            : /representante legal|nome do representante|representante da contratante/.test(combinedContext) ? 'representative_name'
               : /\b(prazo|dias uteis|data limite)\b/.test(combinedContext) ? 'prazo_dias' : null;
     const concept = anchor.semanticKey ? semanticConcepts.find((item) => item.key === anchor.semanticKey) ?? null
-      : contextualConcept ? semanticConcepts.find((item) => item.key === contextualConcept) ?? null : resolveSemanticConcept(anchor.label);
+      : (genericAnchorLabel ? null : resolveSemanticConcept(anchor.label)) ?? (contextualConcept ? semanticConcepts.find((item) => item.key === contextualConcept) ?? null : null);
     const all = sheets.flatMap((sheet) => sheet.columns.map((_, columnIndex) => scoreCandidate(anchor, sheet, columnIndex, concept)))
       .sort((a, b) => b.score - a.score || a.sheetName.localeCompare(b.sheetName) || a.column.localeCompare(b.column));
     if (anchor.protectedFixed) return { anchor, semanticKey: null, status: 'not_found', score: 0, selected: null, candidates: all, rejectedCandidates: all, decisionReason: 'Campo protegido bloqueado. Autorize a edição e confirme uma origem manualmente.' };
@@ -142,7 +157,7 @@ export function interpretAnchors(anchors: readonly DocumentAnchor[], sheets: rea
       const complete = compositeComplete(anchor.label, compositeParts, sheets);
       const score = complete ? Math.max(90, Math.min(98, 78 + compositeParts.length * 2)) : Math.min(79, 52 + compositeParts.length * 5);
       const status = complete && score >= threshold ? 'auto_approved' : 'needs_confirmation';
-      return { anchor, semanticKey: null, status, score, selected: null, candidates: all, rejectedCandidates: all.filter((item) => item.score < 50), sourceColumns: compositeParts.map((candidate, index) => ({ ...candidate, separator: index ? (normalizeText(anchor.label).includes('pagamento') ? ' · ' : ', ') : '' })), decisionReason: `${status === 'auto_approved' ? 'Composição determinística aprovada' : 'Composição determinística proposta'} com ${compositeParts.length} colunas da mesma aba; pontuação explicável ${score}/100.` };
+      return { anchor, semanticKey: null, status, score, selected: null, candidates: all, rejectedCandidates: all.filter((item) => item.score < 50), sourceColumns: compositeParts, decisionReason: `${status === 'auto_approved' ? 'Composição determinística aprovada' : 'Composição determinística proposta'} com ${compositeParts.length} colunas da mesma aba; pontuação explicável ${score}/100.` };
     }
     const best = all[0];
     const second = all[1];
@@ -174,7 +189,7 @@ function detectCompositeParts(label: string, section: DocumentAnchor['section'],
     ['logradouro', /^(logradouro|endereco|rua|avenida)( |$)/], ['numero', /^(numero|n)( |$)/], ['complemento', /^(complemento|apto|sala)( |$)/],
     ['bairro', /^bairro( |$)/], ['cidade/UF', /^(cidade|municipio|uf|estado|cidade uf)( |$)/], ['CEP', /^(cep|codigo postal)( |$)/],
   ] as const : bank ? [
-    ['banco', /^(banco|instituicao bancaria)( |$)/], ['agencia', /^agencia( |$)/], ['conta', /^conta( |$)/], ['PIX', /^(pix|chave de pagamento)( |$)/],
+    ['banco', /^(banco|instituicao bancaria)( |$)/], ['agencia', /^agencia( |$)/], ['conta', /^conta( |$)/], ['tipo conta', /^tipo conta( |$)/], ['PIX', /^(pix|chave pix|chave de pagamento)( |$)/],
   ] as const : [];
   for (const sheet of sheets) {
     const used = new Set<string>();
@@ -194,7 +209,8 @@ function detectCompositeParts(label: string, section: DocumentAnchor['section'],
       });
       if (!column) continue;
       used.add(column.id);
-      matches.push({ sheetName: sheet.name, columnId: column.id, column: column.sourceHeader, columnKey: column.header, prefix: kind === 'numero' ? 'nº ' : '' });
+      const bankPrefix = kind === 'agencia' ? 'Ag: ' : kind === 'conta' ? 'Cc: ' : kind === 'tipo conta' ? 'Tipo: ' : kind === 'PIX' ? 'PIX: ' : '';
+      matches.push({ sheetName: sheet.name, columnId: column.id, column: column.sourceHeader, columnKey: column.header, prefix: bank ? bankPrefix : '', separator: matches.length ? bank ? ' | ' : ', ' : '' });
     }
     if (matches.length >= 2) return matches;
   }
@@ -202,21 +218,24 @@ function detectCompositeParts(label: string, section: DocumentAnchor['section'],
 }
 
 function compositeComplete(label: string, parts: NonNullable<InterpretationMapping['sourceColumns']>, sheets: readonly SpreadsheetSheet[]): boolean {
-  if (!/endereco|logradouro|bairro|cep/.test(normalizeSemanticText(label))) return false;
+  const normalizedLabel = normalizeSemanticText(label);
+  const bank = /banco|agencia|conta|pix|pagamento/.test(normalizedLabel) && /inserir|dados|banco|agencia|conta|pix/.test(normalizedLabel);
+  const address = /endereco|logradouro|bairro|cep/.test(normalizedLabel);
   const headers = parts.map((part) => normalizeSemanticText(part.column));
   const has = (pattern: RegExp) => headers.some((header) => pattern.test(header));
-  const mainComponents = has(/^(logradouro|endereco|rua|avenida)( |$)/)
+  const mainComponents = address && has(/^(logradouro|endereco|rua|avenida)( |$)/)
     && has(/^(numero|n)( |$)/)
     && has(/^bairro( |$)/)
     && has(/^(cidade|municipio|uf|estado|cidade uf)( |$)/)
     && has(/^(cep|codigo postal)( |$)/);
+  const bankComponents = bank && parts.length >= 2 && (has(/^(banco|instituicao bancaria)( |$)/) || has(/^(pix|chave pix|chave de pagamento)( |$)/));
   const firstSheet = parts[0]?.sheetName;
   const sameSheet = !!firstSheet && parts.every((part) => part.sheetName === firstSheet);
   const reliable = parts.every((part) => {
     const column = sheets.find((sheet) => sheet.name === part.sheetName)?.columns.find((item) => item.id === part.columnId);
     return !!column && column.nonEmptyCount > 0 && column.profile !== 'empty' && column.profile !== 'mixed' && column.profileConfidence >= 0.65;
   });
-  return mainComponents && sameSheet && reliable;
+  return (mainComponents || bankComponents) && sameSheet && reliable;
 }
 
 export function confirmInterpretation(mapping: InterpretationMapping, candidate: InterpretationCandidate): InterpretationMapping {

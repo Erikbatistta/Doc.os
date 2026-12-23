@@ -30,7 +30,8 @@ export const serviceContractProfile = {
     const normalized = normalizeSemanticText(text);
     if (/^testemunhas\s*:?$/u.test(normalized)) return 'witnesses';
     if (/^[a-z ]{2,40},?\s*(?:dia|\d{1,2})\s+de\s+(?:mes|[a-z]+)\s+de\s+\d{4}$/u.test(normalized)) return 'closing_date';
-    if (/\bcontratado(?:\s*\(\s*a\s*\)|\s+a)?\s*:/iu.test(text)) return 'service_provider';
+    if (/\bcontratado(?:\s*\(\s*a\s*\)|\s+a)?\s*:/iu.test(text)
+      || /^(?:locatario(?: a)?|comprador(?: a)?|outorgado(?: a)?|cessionario(?: a)?)(?: |$)/u.test(normalized)) return 'service_provider';
     if (/(assinam|assinatura|local e data)/u.test(normalized)) return 'signatures';
     const clauseHeading = /\bclausula\s+(?:primeira|segunda|terceira|quarta|quinta|sexta|setima|oitava|nona|decima|\w+)/u.test(normalized);
     const paymentTerms = /(pagamento|prazo|dias uteis|data limite|transferencia|remuneracao|valor do servico)/u.test(normalized);
@@ -47,6 +48,14 @@ export const serviceContractProfile = {
     const clauseBefore = /\bclausula\s+(?:primeira|segunda|terceira|quarta|quinta|sexta|setima|oitava|nona|decima|\w+)/u.test(preceding);
     const paymentCue = /(pagamento|prazo|dias uteis|data limite|transferencia|remuneracao|valor do servico)/u.test(nearby);
     if (paymentCue && (clauseBefore || previousSection === 'clauses' || previousSection === 'payment_terms')) return 'payment_terms';
+    const partyCues: Array<{ section: DocumentSection; pattern: RegExp }> = [
+      { section: 'contracting_party', pattern: /\b(contratante|empresa contratante|com sede (?:na|no)|estabelecida em|endereco da empresa|endereco da contratante|sede empresarial)\b/gu },
+      { section: 'representative', pattern: /\b(nome do representante|representante(?: legal)?|representad[oa] por(?: seu representante)?)\b/gu },
+      { section: 'service_provider', pattern: /\b(contratado(?:\s*\(\s*a\s*\))?|prestador(?: de servicos)?|locatari[oa](?: a)?|comprador[oa]?|outorgad[oa]|cessionari[oa])\b/gu },
+    ];
+    const latestPartyCue = partyCues.flatMap(({ section, pattern }) => [...preceding.matchAll(pattern)].map((match) => ({ section, index: match.index ?? -1 })))
+      .sort((left, right) => right.index - left.index)[0];
+    if (latestPartyCue && latestPartyCue.index >= 0) return latestPartyCue.section;
     if (previousSection === 'service_provider' && !clauseBefore) return 'service_provider';
     return paragraphSection;
   },

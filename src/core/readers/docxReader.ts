@@ -16,14 +16,19 @@ function decodeEntity(value: string): string {
 function readParagraph(paragraphXml: string): { text: string; runs: XmlRun[] } {
   const runs: XmlRun[] = [];
   let text = '';
-  const textTag = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g;
-  for (const match of paragraphXml.matchAll(textTag)) {
+  const contentTag = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:(?:br|cr)(?:\s[^>]*)?\s*\/>|<w:tab(?:\s[^>]*)?\s*\/>/g;
+  for (const match of paragraphXml.matchAll(contentTag)) {
     const tagStart = match.index ?? 0;
     const openEnd = paragraphXml.indexOf('>', tagStart) + 1;
-    const content = match[1];
     const decodedStart = text.length;
-    for (const token of content.matchAll(entityPattern)) text += decodeEntity(token[0]);
-    runs.push({ decodedStart, decodedEnd: text.length, xmlContentStart: openEnd, xmlContentEnd: openEnd + content.length, raw: content });
+    if (match[1] !== undefined) {
+      const content = match[1];
+      for (const token of content.matchAll(entityPattern)) text += decodeEntity(token[0]);
+      runs.push({ decodedStart, decodedEnd: text.length, xmlContentStart: openEnd, xmlContentEnd: openEnd + content.length, raw: content });
+    } else {
+      text += match[0].includes('tab') ? '\t' : '\n';
+      runs.push({ decodedStart, decodedEnd: text.length, xmlContentStart: tagStart, xmlContentEnd: openEnd, raw: '' });
+    }
   }
   return { text, runs };
 }
@@ -39,13 +44,10 @@ function anchorsFor(text: string, xmlPart: string, paragraphIndex: number, secti
     const explicitLabel = match[1] ?? match[2] ?? match[3];
     const label = (explicitLabel ?? inferNearbyLabel(text, start) ?? sourceText).trim();
     const end = start + sourceText.length;
-    const precedingLabel = text.slice(Math.max(0, start - 60), start).trim();
+    const precedingLabel = immediatePrecedingLabel(text, start);
     const anchorSection = serviceContractProfile.classifyAnchorSection(text, start, end, section, previousSection);
-    const protectedReason = anchorSection === 'witnesses' ? 'witness_block' : anchorSection === 'clauses' ? 'fixed_clause' : anchorSection === 'contracting_party' ? 'contracting_party' : undefined;
-    const beforeParts = text.slice(Math.max(0, start - 60), start).split(/[|;\n]/u);
-    const beforeContext = beforeParts[beforeParts.length - 1] ?? '';
-    const afterContext = text.slice(end, Math.min(text.length, end + 60)).split(/[|;\n]/u)[0] ?? '';
-    const localContext = `${beforeContext} ${afterContext}`;
+    const protectedReason = anchorSection === 'witnesses' ? 'witness_block' : anchorSection === 'clauses' ? 'fixed_clause' : anchorSection === 'contracting_party' ? 'contracting_party' : anchorSection === 'representative' ? 'representative' : undefined;
+    const localContext = precedingLabel;
     const semanticKey = contextualSemanticKey(label, localContext);
     anchors.push({ id: `${xmlPart}#p${paragraphIndex}#a${anchors.length}`, label, precedingLabel, semanticKey, sourceText, kind, section: anchorSection, xmlPart, paragraphIndex, start, end, insertion: false, protectedFixed: !!protectedReason, protectionReason: protectedReason });
   }
@@ -54,9 +56,9 @@ function anchorsFor(text: string, xmlPart: string, paragraphIndex: number, secti
     if (emptyLabel) {
       const start = text.length;
       const label = emptyLabel[1];
-      const precedingLabel = text.slice(Math.max(0, start - 60), start).trim();
+      const precedingLabel = immediatePrecedingLabel(text, start);
       const anchorSection = serviceContractProfile.classifyAnchorSection(text, start, start, section, previousSection);
-      const protectionReason = anchorSection === 'witnesses' ? 'witness_block' : anchorSection === 'clauses' ? 'fixed_clause' : anchorSection === 'contracting_party' ? 'contracting_party' : undefined;
+      const protectionReason = anchorSection === 'witnesses' ? 'witness_block' : anchorSection === 'clauses' ? 'fixed_clause' : anchorSection === 'contracting_party' ? 'contracting_party' : anchorSection === 'representative' ? 'representative' : undefined;
       anchors.push({ id: `${xmlPart}#p${paragraphIndex}#a0`, label, precedingLabel, semanticKey: contextualSemanticKey(label, precedingLabel), sourceText: '', kind: 'empty_after_label', section: anchorSection, xmlPart, paragraphIndex, start, end: start, insertion: true, protectedFixed: !!protectionReason, protectionReason });
     }
   }
@@ -64,14 +66,29 @@ function anchorsFor(text: string, xmlPart: string, paragraphIndex: number, secti
 }
 
 function contextualSemanticKey(label: string, context: string): string | undefined {
+  const normalizedLabel = normalizeSemanticText(label);
+  const genericLabel = ['numero', 'n', 'nº', 'n°', 'valor', 'texto'].includes(normalizedLabel);
+  const explicitConcept = genericLabel ? undefined : resolveSemanticConcept(label)?.key;
+  if (explicitConcept) return explicitConcept;
   const normalized = normalizeSemanticText(`${context} ${label}`);
   if (/\bcpf\b/u.test(normalized)) return 'cpf';
   if (/\b(rg|identidade|registro geral)\b/u.test(normalized)) return 'rg';
-  if (/\b(telefone|celular|whatsapp)\b/u.test(normalized)) return 'phone';
   if (/\b(e mail|email)\b/u.test(normalized)) return 'email';
-  if (/representante legal/u.test(normalized)) return 'representative_name';
+  if (/\b(telefone|celular|whatsapp)\b/u.test(normalized)) return 'phone';
+  if (/\b(em ate|prazo|dias uteis|data limite)\b/u.test(normalized)) return 'prazo_dias';
+  if (/\b(valor|remuneracao|pagamento|preco|cache)\b/u.test(normalized)) return 'currency';
+  if (/representante legal|nome do representante|representante da contratante/u.test(normalized)) return 'representative_name';
   if (/(em ate|prazo|dias uteis|data limite).{0,35}(numero|dia|dias uteis)|dias uteis/u.test(normalized)) return 'prazo_dias';
   return resolveSemanticConcept(label)?.key;
+}
+
+function immediatePrecedingLabel(text: string, start: number): string {
+  const prefix = text.slice(Math.max(0, start - 60), start);
+  const hardBoundary = Math.max(prefix.lastIndexOf(']'), prefix.lastIndexOf(','), prefix.lastIndexOf(';'), prefix.lastIndexOf('\n'));
+  let label = prefix.slice(hardBoundary + 1);
+  const colon = label.lastIndexOf(':');
+  if (colon >= 0 && label.slice(colon + 1).trim()) label = label.slice(colon + 1);
+  return label.trim();
 }
 
 function inferNearbyLabel(text: string, start: number): string | null {
@@ -127,7 +144,7 @@ export async function readDocx(file: File): Promise<StructuredDocument> {
           const priorLabel = previous?.xmlPart === xmlPart && previous.kind === 'table_cell'
             ? /\b(nome(?: completo)?|CPF|CNPJ|RG|CEP|telefone|celular|e-?mail|banco|ag[eê]ncia|conta|chave PIX|PIX|endereço|representante legal|contratado|prestador|local do evento|valor|data)\s*(?:n[ºo°.]?\s*)?[:\-]?\s*$/i.exec(previous.text)
             : null;
-          if (priorLabel) anchors = [{ id: `${xmlPart}#p${paragraphIndex}#a0`, label: priorLabel[1], sourceText: '', kind: 'empty_after_label', section, xmlPart, paragraphIndex, start: 0, end: 0, insertion: true, protectedFixed: section === 'witnesses' || section === 'clauses' || section === 'contracting_party', protectionReason: section === 'witnesses' ? 'witness_block' : section === 'clauses' ? 'fixed_clause' : section === 'contracting_party' ? 'contracting_party' : undefined }];
+          if (priorLabel) anchors = [{ id: `${xmlPart}#p${paragraphIndex}#a0`, label: priorLabel[1], sourceText: '', kind: 'empty_after_label', section, xmlPart, paragraphIndex, start: 0, end: 0, insertion: true, protectedFixed: section === 'witnesses' || section === 'clauses' || section === 'contracting_party' || section === 'representative', protectionReason: section === 'witnesses' ? 'witness_block' : section === 'clauses' ? 'fixed_clause' : section === 'contracting_party' ? 'contracting_party' : section === 'representative' ? 'representative' : undefined }];
         }
         const block: DocumentBlock = { id: `${xmlPart}#p${paragraphIndex}`, xmlPart, paragraphIndex, kind, section, text: parsed.text, anchors, fixedText: protectedParts(parsed.text, anchors) };
         blocks.push(block); allAnchors.push(...anchors);
